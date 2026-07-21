@@ -7,6 +7,7 @@ from g7_openarm_idl import EETarget, Odom, WBCLowCmd
 from typing import Any
 from unitree_sdk2py.core.channel import ChannelSubscriber, ChannelFactoryInitialize
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_, LowCmd_
+from unitree_sdk2py.idl.unitree_go.msg.dds_ import IMUState_, SportModeState_
 
 
 class HzMonitor:
@@ -57,13 +58,17 @@ def main() -> None:
     lowcmd_monitor    = HzMonitor("rt/lowcmd", LowCmd_)
     odom_monitor      = HzMonitor("rt/odom", Odom)
     wbclowcmd_monitor = HzMonitor("rt/wbclowcmd", WBCLowCmd)
+    imustate_monitor = HzMonitor("rt/imustate", IMUState_)
+    sportstate_monitor = HzMonitor("rt/sportmodestate", SportModeState_)
     
     monitors = [
         eetarget_monitor,
         lowstate_monitor,
         lowcmd_monitor,
         odom_monitor,
-        wbclowcmd_monitor
+        wbclowcmd_monitor,
+        imustate_monitor,
+        sportstate_monitor,
     ]
     
     while True:

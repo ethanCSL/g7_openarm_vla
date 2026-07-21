@@ -6,6 +6,7 @@ import numpy as np
 import numpy.typing as npt
 
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
+from unitree_sdk2py.idl.unitree_go.msg.dds_ import IMUState_
 
 
 FloatArray = npt.NDArray[np.float64]
@@ -118,14 +119,19 @@ class AMREKF:
         self.previous_linear_velocity_body: FloatArray | None = None
         self.previous_wz_body: float | None = None
 
-    def update(self, lowstate: LowState_, dt: float) -> WorldState:
+    def update(
+        self,
+        lowstate: LowState_,
+        imu_state: IMUState_,
+        dt: float,
+    ) -> WorldState:
         if dt <= 0.0:
             raise ValueError("dt must be positive")
 
         dt = min(dt, 0.1)
 
         quat = np.asarray(
-            lowstate.imu_state.quaternion,
+            imu_state.quaternion,
             dtype=np.float64,
         ).copy()
 
@@ -144,7 +150,7 @@ class AMREKF:
             0.0,
         ], dtype=np.float64)
 
-        gyro_wz_body = float(lowstate.imu_state.gyroscope[2])
+        gyro_wz_body = float(imu_state.gyroscope[2])
 
         # Constant-velocity prediction.
         self.x[0] += self.x[2] * dt

@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "g7-openarm-idl",
     "g7-openarm-pinnzoo",
+    "openarm-can>=1.2.9",
     "unitree-sdk2py",
 ]
 
@@ -17,6 +18,7 @@ unitree-sdk2py = { path = "../../third_party/unitree_sdk2_python", editable = tr
 
 [project.scripts]
 g7-lowlevel = "g7_openarm_lowlevel.cli:main"
+g7-hardware = "g7_openarm_lowlevel.hardware:main"
 
 [build-system]
 requires = ["hatchling"]

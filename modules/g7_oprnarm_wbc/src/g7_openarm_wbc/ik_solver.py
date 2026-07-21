@@ -330,6 +330,7 @@ class G7OpenArmIKSolver:
         lowstate: "LowState_",
         odom: "Odom",
         ee_target: "EETarget",
+        fixed_base: bool = False,
     ) -> npt.NDArray[np.float64]:
         x_lib = self.build_x_lib(lowstate, odom)
         
@@ -352,7 +353,11 @@ class G7OpenArmIKSolver:
 
         H = H + self.damping * np.eye(self.nx)
 
-        u = -np.linalg.solve(H, g)
+        if fixed_base:
+            u = np.zeros(self.nx, dtype=np.float64)
+            u[3:] = -np.linalg.solve(H[3:, 3:], g[3:])
+        else:
+            u = -np.linalg.solve(H, g)
 
         u = np.clip(u, -self.u_max, self.u_max)
 

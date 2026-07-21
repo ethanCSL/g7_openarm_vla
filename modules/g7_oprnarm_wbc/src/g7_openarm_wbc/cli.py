@@ -12,7 +12,8 @@ from .ik_solver import G7OpenArmIKSolver
 
 
 class Node:
-    def __init__(self):
+    def __init__(self, fixed_base: bool = False):
+        self.fixed_base = fixed_base
         self.ik_solver = G7OpenArmIKSolver()
         
         self.lowstate: Optional[LowState_] = None
@@ -50,12 +51,17 @@ class Node:
         if self.lowstate is None or self.odom is None or self.ee_target is None:
             return
 
-        u = self.ik_solver.solve_once(self.lowstate, self.odom, self.ee_target)
+        u = self.ik_solver.solve_once(
+            self.lowstate,
+            self.odom,
+            self.ee_target,
+            fixed_base=self.fixed_base,
+        )
         openarm_cmd = np.concatenate([
             u[3:10],
-            [0.0],
+            [self.lowstate.motor_state[15].q if self.fixed_base else 0.0],
             u[10:17],
-            [0.0],
+            [self.lowstate.motor_state[23].q if self.fixed_base else 0.0],
         ], dtype=np.float64)
         
         self.wbc_lowcmd.amr.data = u[:3].tolist()
@@ -64,9 +70,9 @@ class Node:
         self.wbc_lowcmd_publisher.Write(self.wbc_lowcmd)
 
 
-def main():
+def main(fixed_base: bool = False):
     ChannelFactoryInitialize(0, "lo")
-    node = Node()
+    node = Node(fixed_base=fixed_base)
     while True:
         time.sleep(1)
 

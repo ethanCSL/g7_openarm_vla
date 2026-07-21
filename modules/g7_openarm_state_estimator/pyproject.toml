@@ -7,15 +7,18 @@ requires-python = ">=3.12"
 dependencies = [
     "g7-openarm-idl",
     "unitree-sdk2py",
+    "xspublic",
 ]
 
 [tool.uv.sources]
 g7-openarm-idl = { workspace = true }
 g7-openarm-pinnzoo = { workspace = true }
 unitree-sdk2py = { path = "../../third_party/unitree_sdk2_python", editable = true }
+xspublic = { git = "https://github.com/jiminghe/xspublic", rev = "a050aafa280e516647d90b91951b0a20bbe5acdf", subdirectory = "bindings" }
 
 [project.scripts]
 g7-state-est = "g7_openarm_state_estimator.cli:main"
+g7-imu = "g7_openarm_state_estimator.imu_node:main"
 
 [build-system]
 requires = ["hatchling"]

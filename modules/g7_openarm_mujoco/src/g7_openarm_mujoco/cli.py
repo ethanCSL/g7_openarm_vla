@@ -14,6 +14,27 @@ from unitree_sdk2py.idl.default  import unitree_hg_msg_dds__LowState_, unitree_h
 
 DEFAULT_MODEL_XML_PATH = Path(__file__).resolve().parent.parent.parent.parent.parent / "model" / "scene.xml"
 
+HARDWARE_JOINT_STATE_MAP = (
+    ("L_1_joint", 8),
+    ("L_2_joint", 9),
+    ("L_3_joint", 10),
+    ("L_4_joint", 11),
+    ("L_5_joint", 12),
+    ("L_6_joint", 13),
+    ("L_7_joint", 14),
+    ("gripper_LL_joint", 15),
+    ("gripper_LR_joint", 15),
+    ("R_1_joint", 16),
+    ("R_2_joint", 17),
+    ("R_3_joint", 18),
+    ("R_4_joint", 19),
+    ("R_5_joint", 20),
+    ("R_6_joint", 21),
+    ("R_7_joint", 22),
+    ("gripper_RL_joint", 23),
+    ("gripper_RR_joint", 23),
+)
+
 
 class SimulationNode:
     def __init__(self):
@@ -215,6 +236,170 @@ class SimulationNode:
             self.viewer.sync(state_only=True)
 
 
+class HardwareViewerNode:
+    """Mirror real arm feedback and publish draggable MuJoCo hand targets."""
+
+    def __init__(self, fixed_base_z: float = 0.2):
+        self.fixed_base_z = fixed_base_z
+        self.lowstate = None
+        self.targets_initialized = False
+
+        self.spec = mujoco.MjSpec.from_file(DEFAULT_MODEL_XML_PATH.as_posix())
+        left_target = self.spec.worldbody.add_body(
+            name="left_target",
+            mocap=True,
+            pos=[0.0, 0.0, 0.0],
+            quat=[1.0, 0.0, 0.0, 0.0],
+        )
+        left_target.add_geom(
+            type=mujoco.mjtGeom.mjGEOM_SPHERE,
+            size=[0.05],
+            rgba=[1, 0, 0, 0.3],
+            contype=0,
+            conaffinity=0,
+        )
+        right_target = self.spec.worldbody.add_body(
+            name="right_target",
+            mocap=True,
+            pos=[0.0, 0.0, 0.0],
+            quat=[1.0, 0.0, 0.0, 0.0],
+        )
+        right_target.add_geom(
+            type=mujoco.mjtGeom.mjGEOM_SPHERE,
+            size=[0.05],
+            rgba=[0, 0, 1, 0.3],
+            contype=0,
+            conaffinity=0,
+        )
+
+        self.model = self.spec.compile()
+        self.data = mujoco.MjData(self.model)
+        self.data.qpos[:7] = [
+            0.0,
+            0.0,
+            self.fixed_base_z,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+        ]
+        self.joint_state_addresses = []
+        for joint_name, state_idx in HARDWARE_JOINT_STATE_MAP:
+            joint_id = mujoco.mj_name2id(
+                self.model,
+                mujoco.mjtObj.mjOBJ_JOINT,
+                joint_name,
+            )
+            if joint_id < 0:
+                raise RuntimeError(f"MuJoCo joint not found: {joint_name}")
+            self.joint_state_addresses.append(
+                (
+                    int(self.model.jnt_qposadr[joint_id]),
+                    int(self.model.jnt_dofadr[joint_id]),
+                    state_idx,
+                )
+            )
+        mujoco.mj_forward(self.model, self.data)
+
+        self.left_target_mocap_id = self.model.body_mocapid[
+            self.model.body("left_target").id
+        ]
+        self.right_target_mocap_id = self.model.body_mocapid[
+            self.model.body("right_target").id
+        ]
+
+        self.eetarget = EETarget_default()
+        self.eetarget_publisher = ChannelPublisher("rt/eetarget", EETarget)
+        self.eetarget_publisher.Init()
+        self.lowstate_subscriber = ChannelSubscriber("rt/lowstate", LowState_)
+        self.lowstate_subscriber.Init(self.lowstate_handler, 10)
+
+        self.viewer = mujoco.viewer.launch_passive(self.model, self.data)
+        self.update_thread = RecurrentThread(
+            name="hardware_viewer_loop",
+            interval=0.02,
+            target=self.update,
+        )
+        self.update_thread.Start()
+
+    def lowstate_handler(self, msg: LowState_):
+        self.lowstate = msg
+
+    def update(self):
+        lowstate = self.lowstate
+        if lowstate is None:
+            self.viewer.sync(state_only=True)
+            return
+
+        with self.viewer.lock():
+            self.data.qpos[:7] = [
+                0.0,
+                0.0,
+                self.fixed_base_z,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+            ]
+            self.data.qvel[:6] = 0.0
+            for qpos_addr, dof_addr, state_idx in self.joint_state_addresses:
+                state = lowstate.motor_state[state_idx]
+                self.data.qpos[qpos_addr] = state.q
+                self.data.qvel[dof_addr] = state.dq
+
+            mujoco.mj_forward(self.model, self.data)
+
+            if not self.targets_initialized:
+                self.data.mocap_pos[self.left_target_mocap_id] = (
+                    self.data.body("L_gripper_tcp_link").xpos
+                )
+                self.data.mocap_quat[self.left_target_mocap_id] = (
+                    self.data.body("L_gripper_tcp_link").xquat
+                )
+                self.data.mocap_pos[self.right_target_mocap_id] = (
+                    self.data.body("R_gripper_tcp_link").xpos
+                )
+                self.data.mocap_quat[self.right_target_mocap_id] = (
+                    self.data.body("R_gripper_tcp_link").xquat
+                )
+                self.targets_initialized = True
+
+        self.viewer.sync(state_only=True)
+
+        with self.viewer.lock():
+            self._copy_targets_to_message()
+
+        self.eetarget_publisher.Write(self.eetarget)
+
+    def _copy_targets_to_message(self):
+        left_pos = self.data.mocap_pos[self.left_target_mocap_id]
+        left_quat = self.data.mocap_quat[self.left_target_mocap_id]
+        right_pos = self.data.mocap_pos[self.right_target_mocap_id]
+        right_quat = self.data.mocap_quat[self.right_target_mocap_id]
+
+        self.eetarget.left_target.position.x = left_pos[0]
+        self.eetarget.left_target.position.y = left_pos[1]
+        self.eetarget.left_target.position.z = left_pos[2]
+        self.eetarget.left_target.orientation.w = left_quat[0]
+        self.eetarget.left_target.orientation.x = left_quat[1]
+        self.eetarget.left_target.orientation.y = left_quat[2]
+        self.eetarget.left_target.orientation.z = left_quat[3]
+        self.eetarget.right_target.position.x = right_pos[0]
+        self.eetarget.right_target.position.y = right_pos[1]
+        self.eetarget.right_target.position.z = right_pos[2]
+        self.eetarget.right_target.orientation.w = right_quat[0]
+        self.eetarget.right_target.orientation.x = right_quat[1]
+        self.eetarget.right_target.orientation.y = right_quat[2]
+        self.eetarget.right_target.orientation.z = right_quat[3]
+
+    def run(self):
+        while self.viewer.is_running():
+            time.sleep(0.1)
+
+    def close(self):
+        self.viewer.close()
+
+
 def main():
     ChannelFactoryInitialize(0, 'lo')
     node = SimulationNode()
@@ -227,6 +412,15 @@ def main():
         dt_1 = t1_1 - t0_1
         dt_2 = t1_2 - t0_2
         print(dt_1 - dt_2)
+
+
+def hardware_viewer_main(fixed_base_z: float = 0.2):
+    ChannelFactoryInitialize(0, "lo")
+    node = HardwareViewerNode(fixed_base_z=fixed_base_z)
+    try:
+        node.run()
+    finally:
+        node.close()
 
 
 if __name__ == "__main__":
