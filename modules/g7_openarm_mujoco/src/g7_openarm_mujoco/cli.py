@@ -7,9 +7,14 @@ from pathlib import Path
 from g7_openarm_idl import EETarget, EETarget_default
 from unitree_sdk2py.utils.thread import RecurrentThread
 from unitree_sdk2py.core.channel import ChannelPublisher, ChannelSubscriber, ChannelFactoryInitialize
+from unitree_sdk2py.idl.unitree_go.msg.dds_ import IMUState_
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_
-from unitree_sdk2py.idl.default  import unitree_hg_msg_dds__LowState_, unitree_hg_msg_dds__LowCmd_
+from unitree_sdk2py.idl.default import (
+    unitree_go_msg_dds__IMUState_ as IMUState_default,
+    unitree_hg_msg_dds__LowCmd_,
+    unitree_hg_msg_dds__LowState_,
+)
 
 
 DEFAULT_MODEL_XML_PATH = Path(__file__).resolve().parent.parent.parent.parent.parent / "model" / "scene.xml"
@@ -130,6 +135,7 @@ class SimulationNode:
         self.acc_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, "imu_acc")
         
         self.msg = unitree_hg_msg_dds__LowState_()
+        self.imu_state = IMUState_default()
         self.lowcmd = unitree_hg_msg_dds__LowCmd_()
         
         self.simulation_thread = RecurrentThread(
@@ -148,6 +154,8 @@ class SimulationNode:
         
         self.lowstate_publisher = ChannelPublisher("rt/lowstate", LowState_)
         self.lowstate_publisher.Init()
+        self.imustate_publisher = ChannelPublisher("rt/imustate", IMUState_)
+        self.imustate_publisher.Init()
         self.write_lowstate_thread = RecurrentThread(
             name="write_lowstate",
             interval=0.002,
@@ -191,7 +199,11 @@ class SimulationNode:
             self.msg.imu_state.accelerometer[0] = self.data.sensordata[self.acc_id]
             self.msg.imu_state.accelerometer[1] = self.data.sensordata[self.acc_id+1]
             self.msg.imu_state.accelerometer[2] = self.data.sensordata[self.acc_id+2]
+            self.imu_state.quaternion[:] = self.msg.imu_state.quaternion
+            self.imu_state.gyroscope[:] = self.msg.imu_state.gyroscope
+            self.imu_state.accelerometer[:] = self.msg.imu_state.accelerometer
         self.lowstate_publisher.Write(self.msg)
+        self.imustate_publisher.Write(self.imu_state)
 
     def write_eetarget(self):
         with self.viewer.lock():
