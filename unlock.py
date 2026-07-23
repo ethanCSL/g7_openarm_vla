@@ -3,7 +3,7 @@
 import subprocess
 
 
-CAN_INTERFACES = ("can0", "can1", "can2")
+CAN_INTERFACES = ("can_left", "can_right", "can_base")
 
 
 def run_ip(*args: str) -> None:

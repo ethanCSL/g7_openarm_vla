@@ -125,25 +125,42 @@ class IMUNode:
                     ready.set()
 
 
-def configure_device(control: xspublic.XsControl) -> object:
+def is_mti_port(port: object) -> bool:
+    device_id = port.device_id()
+    return device_id.is_mti() or device_id.is_mtig()
+
+
+def find_mti_port() -> object | None:
+    # The SDK's default scan filters by USB VID/PID before probing. Some MTi
+    # devices appear as a generic FT-X serial adapter on Linux, so retry all
+    # serial ports when the fast filtered scan does not find one.
     scanned_ports = list(xspublic.XsScanner.scan_ports())
-    mt_port = next(
-        (
-            port
-            for port in scanned_ports
-            if port.device_id().is_mti() or port.device_id().is_mtig()
-        ),
-        None,
+    mt_port = next((port for port in scanned_ports if is_mti_port(port)), None)
+    if mt_port is not None:
+        return mt_port
+
+    scanned_ports = list(
+        xspublic.XsScanner.scan_ports(ignore_non_xsens=False)
     )
+    return next((port for port in scanned_ports if is_mti_port(port)), None)
+
+
+def configure_device(control: xspublic.XsControl) -> object:
+    mt_port = find_mti_port()
     if mt_port is None:
-        scanned_names = ", ".join(
-            port.port_name() for port in scanned_ports
+        serial_ports = list(
+            xspublic.XsScanner.enumerate_serial_ports(
+                ignore_non_xsens=False
+            )
         )
-        detail = scanned_names or "no serial devices detected"
+        serial_names = ", ".join(
+            port.port_name() for port in serial_ports
+        )
+        detail = serial_names or "no serial devices detected"
         raise RuntimeError(
-            "No Xsens MTi/MTi-G device found "
-            f"(scanner result: {detail}). Check the USB connection and "
-            "serial-port permissions."
+            "No responding Xsens MTi/MTi-G device found "
+            f"(serial ports: {detail}). Check permissions and whether "
+            "another process is using the port."
         )
 
     if not control.open_port(mt_port.port_name(), mt_port.baud_rate()):
@@ -208,12 +225,30 @@ def main(ready: ReadySignal | None = None) -> None:
     signal.signal(signal.SIGINT, request_stop)
 
     control = xspublic.XsControl()
+    device = None
+    callback = None
     try:
         device = configure_device(control)
         callback = CallbackHandler()
         device.add_callback_handler(callback)
         IMUNode(callback).run(stop, ready=ready)
     finally:
+        if device is not None and callback is not None:
+            try:
+                device.remove_callback_handler(callback)
+            except Exception as error:
+                print(
+                    f"Failed to remove Xsens callback: {error}",
+                    flush=True,
+                )
+        if device is not None:
+            try:
+                control.close_port(device.port_info().port_name())
+            except Exception as error:
+                print(
+                    f"Failed to close Xsens port: {error}",
+                    flush=True,
+                )
         control.close()
 
 

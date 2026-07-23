@@ -10,8 +10,8 @@ from multiprocessing.context import SpawnProcess
 from pathlib import Path
 
 
-FULL_CAN_INTERFACES = ("can0", "can1", "can2")
-ARMS_ONLY_CAN_INTERFACES = ("can1", "can0")
+FULL_CAN_INTERFACES = ("can_left", "can_right", "can_base")
+ARMS_ONLY_CAN_INTERFACES = ("can_left", "can_right")
 BASE_Z_M = 0.2
 IMU_START_TIMEOUT_S = 10.0
 
@@ -131,15 +131,10 @@ def stop_processes(
         if process.is_alive():
             process.terminate()
 
-    deadline = time.monotonic() + timeout
     for process in reversed(processes):
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            process.join(timeout=remaining)
-
-    for process in reversed(processes):
+        process.join(timeout=timeout)
         if process.is_alive():
-            print(f"Force killing {process.name}...")
+            print(f"Force killing {process.name}...", flush=True)
             process.kill()
         process.join()
 
