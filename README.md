@@ -28,12 +28,15 @@ uv run scripts/deploy.py
 ```
 
 `deploy.py` starts the hardware bridge, Xsens MTi IMU reader, state estimator,
-low-level controller, WBC, and monitor. The IMU reader publishes 100 Hz data on
-`rt/imustate`. The state estimator combines it with the interleaved base motor
-feedback and publishes both `rt/odom` and `rt/sportmodestate`. Full deployment
-stops if the Xsens device cannot be found or configured, so stale inertial data
-cannot silently reach the controller. Stopping deployment disables all three
-motor groups.
+low-level controller, WBC, MuJoCo target viewer, and monitor. The IMU reader
+publishes 100 Hz data on `rt/imustate`. The state estimator combines it with the
+interleaved base motor feedback and publishes both `rt/odom` and
+`rt/sportmodestate`. The viewer mirrors the complete robot pose from
+`rt/lowstate` and `rt/odom`, and publishes its draggable hand targets on
+`rt/eetarget`. The planar base height remains fixed at `z=0.2` in both odometry
+and the viewer. Full deployment stops if the Xsens device cannot be found or
+configured, so stale inertial data cannot silently reach the controller.
+Stopping deployment disables all three motor groups.
 
 To test both arms without connecting the base, connect the left arm to `can1`
 and the right arm to `can0`, configure those two interfaces, then run:

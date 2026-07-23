@@ -4,7 +4,7 @@ import mujoco.viewer
 
 from pathlib import Path
 
-from g7_openarm_idl import EETarget, EETarget_default
+from g7_openarm_idl import EETarget, EETarget_default, Odom
 from unitree_sdk2py.utils.thread import RecurrentThread
 from unitree_sdk2py.core.channel import ChannelPublisher, ChannelSubscriber, ChannelFactoryInitialize
 from unitree_sdk2py.idl.unitree_go.msg.dds_ import IMUState_
@@ -249,11 +249,17 @@ class SimulationNode:
 
 
 class HardwareViewerNode:
-    """Mirror real arm feedback and publish draggable MuJoCo hand targets."""
+    """Mirror real hardware and publish draggable MuJoCo hand targets."""
 
-    def __init__(self, fixed_base_z: float = 0.2):
+    def __init__(
+        self,
+        fixed_base: bool = False,
+        fixed_base_z: float = 0.2,
+    ):
+        self.fixed_base = fixed_base
         self.fixed_base_z = fixed_base_z
         self.lowstate = None
+        self.odom = None
         self.targets_initialized = False
 
         self.spec = mujoco.MjSpec.from_file(DEFAULT_MODEL_XML_PATH.as_posix())
@@ -325,6 +331,9 @@ class HardwareViewerNode:
         self.eetarget_publisher.Init()
         self.lowstate_subscriber = ChannelSubscriber("rt/lowstate", LowState_)
         self.lowstate_subscriber.Init(self.lowstate_handler, 10)
+        if not self.fixed_base:
+            self.odom_subscriber = ChannelSubscriber("rt/odom", Odom)
+            self.odom_subscriber.Init(self.odom_handler, 10)
 
         self.viewer = mujoco.viewer.launch_passive(self.model, self.data)
         self.update_thread = RecurrentThread(
@@ -337,22 +346,38 @@ class HardwareViewerNode:
     def lowstate_handler(self, msg: LowState_):
         self.lowstate = msg
 
+    def odom_handler(self, msg: Odom):
+        self.odom = msg
+
     def update(self):
         lowstate = self.lowstate
-        if lowstate is None:
+        odom = self.odom
+        if lowstate is None or (not self.fixed_base and odom is None):
             self.viewer.sync(state_only=True)
             return
 
         with self.viewer.lock():
-            self.data.qpos[:7] = [
-                0.0,
-                0.0,
-                self.fixed_base_z,
-                1.0,
-                0.0,
-                0.0,
-                0.0,
-            ]
+            if self.fixed_base:
+                self.data.qpos[:7] = [
+                    0.0,
+                    0.0,
+                    self.fixed_base_z,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ]
+            else:
+                assert odom is not None
+                self.data.qpos[:7] = [
+                    odom.position.x,
+                    odom.position.y,
+                    self.fixed_base_z,
+                    odom.quaternion.w,
+                    odom.quaternion.x,
+                    odom.quaternion.y,
+                    odom.quaternion.z,
+                ]
             self.data.qvel[:6] = 0.0
             for qpos_addr, dof_addr, state_idx in self.joint_state_addresses:
                 state = lowstate.motor_state[state_idx]
@@ -426,9 +451,15 @@ def main():
         print(dt_1 - dt_2)
 
 
-def hardware_viewer_main(fixed_base_z: float = 0.2):
+def hardware_viewer_main(
+    fixed_base: bool = False,
+    fixed_base_z: float = 0.2,
+):
     ChannelFactoryInitialize(0, "lo")
-    node = HardwareViewerNode(fixed_base_z=fixed_base_z)
+    node = HardwareViewerNode(
+        fixed_base=fixed_base,
+        fixed_base_z=fixed_base_z,
+    )
     try:
         node.run()
     finally:

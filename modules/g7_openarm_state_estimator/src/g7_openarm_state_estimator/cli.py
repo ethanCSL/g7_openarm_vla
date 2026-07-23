@@ -35,6 +35,7 @@ class OdomNode:
         fixed_base_z: float = 0.2,
     ) -> None:
         self.arms_only = arms_only
+        self.fixed_base_z = fixed_base_z
         self.ekf = AMREKF()
 
         self.lowstate: LowState_ | None = None
@@ -57,6 +58,7 @@ class OdomNode:
             self.imu_subscriber.Init(self.imu_handler, 10)
 
         self.odom = Odom_default()
+        self.odom.position.z = self.fixed_base_z
         self.odom_publisher = ChannelPublisher("rt/odom", Odom)
         self.odom_publisher.Init()
 
@@ -68,7 +70,6 @@ class OdomNode:
         self.sport_mode_state_publisher.Init()
 
         if self.arms_only:
-            self.odom.position.z = fixed_base_z
             self.odom.quaternion.w = 1.0
             self.imu_state = IMUState_default()
             self.imu_state.quaternion[0] = 1.0
@@ -131,7 +132,7 @@ class OdomNode:
     def copy_world_state(self, state: WorldState) -> None:
         self.odom.position.x = state.x
         self.odom.position.y = state.y
-        self.odom.position.z = state.z
+        self.odom.position.z = self.fixed_base_z
         self.odom.quaternion.w = float(state.quat[0])
         self.odom.quaternion.x = float(state.quat[1])
         self.odom.quaternion.y = float(state.quat[2])

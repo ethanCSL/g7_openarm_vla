@@ -12,7 +12,8 @@ from pathlib import Path
 
 FULL_CAN_INTERFACES = ("can0", "can1", "can2")
 ARMS_ONLY_CAN_INTERFACES = ("can1", "can0")
-ARMS_ONLY_BASE_Z_M = 0.2
+BASE_Z_M = 0.2
+IMU_START_TIMEOUT_S = 10.0
 
 
 def suppress_output() -> None:
@@ -44,7 +45,7 @@ def run_lowlevel() -> None:
 
 def run_state_estimator(
     arms_only: bool = False,
-    fixed_base_z: float = ARMS_ONLY_BASE_Z_M,
+    fixed_base_z: float = BASE_Z_M,
 ) -> None:
     from g7_openarm_state_estimator.cli import main
 
@@ -53,12 +54,20 @@ def run_state_estimator(
     )
 
 
-def run_imu() -> None:
+def run_imu(ready: object | None = None) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     from g7_openarm_state_estimator.imu_node import main
 
     # Keep device discovery/configuration failures visible.
-    main()
+    try:
+        main(ready=ready)
+    except Exception as exc:
+        print(
+            f"\n[g7-imu] {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise
 
 
 def run_wbc(fixed_base: bool = False) -> None:
@@ -67,11 +76,17 @@ def run_wbc(fixed_base: bool = False) -> None:
     run_silently(lambda: main(fixed_base=fixed_base))
 
 
-def run_hardware_viewer(fixed_base_z: float = ARMS_ONLY_BASE_Z_M) -> None:
+def run_hardware_viewer(
+    fixed_base: bool = False,
+    fixed_base_z: float = BASE_Z_M,
+) -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     from g7_openarm_mujoco.cli import hardware_viewer_main
 
-    hardware_viewer_main(fixed_base_z=fixed_base_z)
+    hardware_viewer_main(
+        fixed_base=fixed_base,
+        fixed_base_z=fixed_base_z,
+    )
 
 
 def run_monitor() -> None:
@@ -102,7 +117,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=(
             "use can1 for the left arm and can0 for the right arm; "
-            "keep the base fixed at z=0.2 and open the target viewer"
+            "keep the base fixed at z=0.2"
         ),
     )
     return parser.parse_args()
@@ -129,6 +144,27 @@ def stop_processes(
         process.join()
 
 
+def wait_for_imu(
+    process: SpawnProcess,
+    ready: object,
+    timeout: float = IMU_START_TIMEOUT_S,
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ready.wait(timeout=0.1):
+            print("g7-imu is publishing rt/imustate", flush=True)
+            return
+        if not process.is_alive():
+            raise RuntimeError(
+                f"g7-imu exited during startup with code {process.exitcode}"
+            )
+
+    raise RuntimeError(
+        "g7-imu opened but did not publish rt/imustate within "
+        f"{timeout:.1f} seconds"
+    )
+
+
 def main() -> None:
     args = parse_args()
     # Spawned services inherit the deploy command line. Keep deployment-only
@@ -147,7 +183,7 @@ def main() -> None:
         ),
         ctx.Process(
             target=run_state_estimator,
-            args=(args.arms_only, ARMS_ONLY_BASE_Z_M),
+            args=(args.arms_only, BASE_Z_M),
             name="g7-state-est",
         ),
         ctx.Process(target=run_lowlevel, name="g7-lowlevel"),
@@ -158,27 +194,44 @@ def main() -> None:
         ),
         ctx.Process(target=run_monitor, name="g7-monitor"),
     ]
-    if args.arms_only:
+    processes.insert(
+        1,
+        ctx.Process(
+            target=run_hardware_viewer,
+            args=(args.arms_only, BASE_Z_M),
+            name="g7-hardware-viewer",
+        ),
+    )
+    imu_process = None
+    imu_ready = None
+    if not args.arms_only:
+        imu_ready = ctx.Event()
+        imu_process = ctx.Process(
+            target=run_imu,
+            args=(imu_ready,),
+            name="g7-imu",
+        )
         processes.insert(
             1,
-            ctx.Process(
-                target=run_hardware_viewer,
-                args=(ARMS_ONLY_BASE_Z_M,),
-                name="g7-hardware-viewer",
-            ),
-        )
-    else:
-        processes.insert(
-            1,
-            ctx.Process(target=run_imu, name="g7-imu"),
+            imu_process,
         )
 
-    for process in processes:
-        process.start()
-
+    started_processes = []
     try:
+        if imu_process is not None:
+            assert imu_ready is not None
+            imu_process.start()
+            started_processes.append(imu_process)
+            wait_for_imu(imu_process, imu_ready)
+
+        for process in processes:
+            if process is imu_process:
+                continue
+            process.start()
+            started_processes.append(process)
+
         while True:
-            for process in processes:
+            for process in started_processes:
                 if not process.is_alive():
                     print(
                         f"\n{process.name} exited with code "
@@ -189,7 +242,7 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nStopping real-hardware deployment...")
     finally:
-        stop_processes(processes)
+        stop_processes(started_processes)
 
 
 if __name__ == "__main__":

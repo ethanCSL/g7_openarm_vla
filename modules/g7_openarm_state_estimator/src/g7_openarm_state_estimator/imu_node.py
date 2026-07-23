@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import MutableSequence
-from typing import cast
+from typing import Protocol, cast
 
 import xspublic
 from unitree_sdk2py.core.channel import (
@@ -21,6 +21,10 @@ from unitree_sdk2py.idl.unitree_go.msg.dds_ import IMUState_
 
 IMU_TOPIC = "rt/imustate"
 OUTPUT_RATE_HZ = 100
+
+
+class ReadySignal(Protocol):
+    def set(self) -> None: ...
 
 
 def deg_to_rad(value: float) -> float:
@@ -55,7 +59,12 @@ class IMUNode:
         self.state = IMUState_default()
         self.callback_handler = callback_handler
 
-    def run(self, stop: threading.Event) -> None:
+    def run(
+        self,
+        stop: threading.Event,
+        ready: ReadySignal | None = None,
+    ) -> None:
+        first_sample = True
         while not stop.is_set():
             if not self.callback_handler.packet_available():
                 stop.wait(0.001)
@@ -110,19 +119,32 @@ class IMUNode:
                 ]
 
             self.publisher.Write(self.state)
+            if first_sample:
+                first_sample = False
+                if ready is not None:
+                    ready.set()
 
 
 def configure_device(control: xspublic.XsControl) -> object:
+    scanned_ports = list(xspublic.XsScanner.scan_ports())
     mt_port = next(
         (
             port
-            for port in xspublic.XsScanner.scan_ports()
+            for port in scanned_ports
             if port.device_id().is_mti() or port.device_id().is_mtig()
         ),
         None,
     )
     if mt_port is None:
-        raise RuntimeError("No Xsens MTi/MTi-G device found")
+        scanned_names = ", ".join(
+            port.port_name() for port in scanned_ports
+        )
+        detail = scanned_names or "no serial devices detected"
+        raise RuntimeError(
+            "No Xsens MTi/MTi-G device found "
+            f"(scanner result: {detail}). Check the USB connection and "
+            "serial-port permissions."
+        )
 
     if not control.open_port(mt_port.port_name(), mt_port.baud_rate()):
         raise RuntimeError(
@@ -133,7 +155,8 @@ def configure_device(control: xspublic.XsControl) -> object:
     print(
         f"Xsens device {device.product_code()} "
         f"({device.device_id().to_string()}) opened on "
-        f"{mt_port.port_name()}"
+        f"{mt_port.port_name()}",
+        flush=True,
     )
 
     if not device.goto_config():
@@ -174,7 +197,7 @@ def configure_device(control: xspublic.XsControl) -> object:
     return device
 
 
-def main() -> None:
+def main(ready: ReadySignal | None = None) -> None:
     ChannelFactoryInitialize(0, "lo")
     stop = threading.Event()
 
@@ -189,7 +212,7 @@ def main() -> None:
         device = configure_device(control)
         callback = CallbackHandler()
         device.add_callback_handler(callback)
-        IMUNode(callback).run(stop)
+        IMUNode(callback).run(stop, ready=ready)
     finally:
         control.close()
 
