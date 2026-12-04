@@ -9,6 +9,7 @@ from multiprocessing.context import SpawnProcess
 from pathlib import Path
 
 from g7_openarm_config import general_config
+from g7_openarm_utils.process import parse_launch_args, prepare_remote_hardware
 
 LOG_ROOT = Path("logs")
 
@@ -59,14 +60,6 @@ def run_hardware() -> None:
     from g7_openarm_hardware.hardware_node import main
 
     run_silently(main, "hardware")
-
-
-def run_imu() -> None:
-    from g7_openarm_hardware.imu_node import main
-    if general_config.control_mode not in ["arm-only", "right-arm-only", "left-arm-only"]:
-        run_silently(lambda : main(virtual=False), "imu")
-    else:
-        run_silently(lambda : main(virtual=True), "imu")
 
 
 def run_lowlevel() -> None:
@@ -136,24 +129,28 @@ def ensure_sudo() -> None:
 
 
 def main() -> None:
+    args = parse_launch_args("Run the real robot with the WBC.")
     if general_config.control_mode == 'base-only':
         raise RuntimeError(
             "control_mode='base-only' requires a VR script; "
             "use scripts/sim_vr.py or scripts/real_vr.py"
         )
 
-    ensure_sudo()
+    if args.remote_hardware:
+        prepare_remote_hardware()
+    else:
+        ensure_sudo()
     ctx = mp.get_context("spawn")
 
     processes = [
         ctx.Process(target=run_mujoco, name="g7-mujoco-real"),
-        ctx.Process(target=run_hardware, name="g7-hardware"),
-        ctx.Process(target=run_imu, name="g7-imu"),
         ctx.Process(target=run_lowlevel, name="g7-lowlevel"),
         ctx.Process(target=run_state_estimator, name="g7-state-est"),
         ctx.Process(target=run_monitor, name="g7-monitor"),
         ctx.Process(target=run_wbc, name="g7-wbc"),
     ]
+    if not args.remote_hardware:
+        processes.insert(1, ctx.Process(target=run_hardware, name="g7-hardware"))
 
     for process in processes:
         process.start()

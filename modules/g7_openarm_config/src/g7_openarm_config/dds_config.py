@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from .base import BaseConfig
+
+# config.toml is shared by the robot computer and the controller computer, but each
+# reaches the other through its own network card, so the interface can be set per
+# machine without editing the file.
+INTERFACE_ENV = "G7_DDS_INTERFACE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +39,7 @@ class DDSConfig(BaseConfig):
             raise ValueError("Missing [dds] section")
 
         domain_id = section.get("domain_id", 0)
-        interface = section.get("interface", "lo")
+        interface = os.environ.get(INTERFACE_ENV) or section.get("interface", "lo")
 
         if type(domain_id) is not int:
             raise ValueError(f"dds.domain_id must be int, got {domain_id!r}")

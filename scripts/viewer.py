@@ -8,6 +8,7 @@ from multiprocessing.context import SpawnProcess
 from pathlib import Path
 
 from g7_openarm_config import general_config
+from g7_openarm_utils.process import parse_launch_args, prepare_remote_hardware
 
 LOG_ROOT = Path("logs")
 
@@ -103,20 +104,27 @@ def stop_processes(
 
 
 def main() -> None:
+    args = parse_launch_args(
+        "Show the real robot in MuJoCo without commanding it "
+        "(the hardware interface applies no rt/lowcmd)."
+    )
     if general_config.control_mode == 'base-only':
         raise RuntimeError(
             "control_mode='base-only' requires a VR script; "
             "use scripts/sim_vr.py or scripts/real_vr.py"
         )
 
+    if args.remote_hardware:
+        prepare_remote_hardware()
     ctx = mp.get_context("spawn")
 
     processes = [
         ctx.Process(target=run_mujoco, name="g7-mujoco-real"),
-        ctx.Process(target=run_hardware, name="g7-hardware"),
         ctx.Process(target=run_state_estimator, name="g7-state-est"),
         ctx.Process(target=run_monitor, name="g7-monitor"),
     ]
+    if not args.remote_hardware:
+        processes.insert(1, ctx.Process(target=run_hardware, name="g7-hardware"))
 
     for process in processes:
         process.start()

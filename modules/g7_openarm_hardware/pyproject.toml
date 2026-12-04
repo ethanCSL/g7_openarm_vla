@@ -21,7 +21,7 @@ xspublic = { git = "https://github.com/jiminghe/xspublic", subdirectory = "bindi
 
 [project.scripts]
 g7-hardware = "g7_openarm_hardware.hardware_node:main"
-g7-imu = "g7_openarm_hardware.imu_node:main"
+g7-imu-probe = "g7_openarm_hardware.imu:main"
 
 [build-system]
 requires = ["hatchling"]

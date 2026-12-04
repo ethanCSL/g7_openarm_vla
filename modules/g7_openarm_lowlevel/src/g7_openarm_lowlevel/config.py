@@ -16,12 +16,19 @@ class LowLevelConfig(BaseConfig):
     natural_frequency: dict[str, float]
     damping_ratio_raw: Sequence[float]
     damping_ratio: dict[str, float]
+    # Seconds without a new rt/lowstate before the lowlevel stops sending rt/lowcmd.
+    lowstate_timeout: float
     dds: DDSConfig
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.hz) or self.hz <= 0.0:
             raise ValueError(
                 f"lowlevel.hz must be positive and finite, got {self.hz}"
+            )
+
+        if not math.isfinite(self.lowstate_timeout) or self.lowstate_timeout <= 0.0:
+            raise ValueError(
+                f"lowlevel.lowstate_timeout must be positive, got {self.lowstate_timeout}"
             )
 
         for name, raw, values in (
@@ -102,6 +109,7 @@ class LowLevelConfig(BaseConfig):
                 for side in ("L", "R")
                 for i in range(7)
             },
+            lowstate_timeout=float(section["lowstate_timeout"]),
             dds=DDSConfig.from_mapping(data),
         )
 

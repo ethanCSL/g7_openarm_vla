@@ -22,6 +22,14 @@ from g7_openarm_utils import (
     build_thread,
     force_kill,
 )
+from g7_openarm_utils.hardware_link import (
+    GROUPS_SLOT,
+    STATUS_CMD_ACTIVE,
+    STATUS_IMU_OK,
+    STATUS_SLOT,
+    TICK_MASK,
+    enabled_groups,
+)
 from g7_openarm_utils.layout import (
     IndexRegister,
     Joint,
@@ -166,6 +174,10 @@ class MujocoNode:
         self.wbclowcmd_sub = build_sub("rt/wbclowcmd", WBCLowCmd, self.wbclowcmd_handler)
 
         self.lowstate_out: HGLowState_ | None = HGLowState_default() if self.lowstate_pub is not None else None
+        if self.lowstate_out is not None:
+            # Stand in for the hardware interface (see g7_openarm_utils.hardware_link).
+            self.lowstate_out.reserve[GROUPS_SLOT] = enabled_groups()
+            self.lowstate_out.reserve[STATUS_SLOT] = STATUS_IMU_OK | STATUS_CMD_ACTIVE
         self.imustate_out: HGIMUState_ | None = HGIMUState_default() if self.imustate_pub is not None else None
 
         self.target_thread = build_thread(config.target_hz, self.write_target, not external_target)
@@ -227,6 +239,7 @@ class MujocoNode:
                 self.lowstate_out.motor_state[low_idx(joint)].q  = qpos[qposadr]
                 self.lowstate_out.motor_state[low_idx(joint)].dq = qvel[dofadr]
                 self.lowstate_out.motor_state[low_idx(joint)].tau_est = qfrc_actuator[dofadr]
+        self.lowstate_out.tick = (self.lowstate_out.tick + 1) & TICK_MASK
         self.lowstate_pub.Write(self.lowstate_out)
 
     def write_imustate(self):

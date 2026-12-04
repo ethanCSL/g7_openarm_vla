@@ -25,11 +25,11 @@ import tty
 
 from g7_openarm_config import general_config
 from g7_openarm_utils.layout import ControlMode
+from g7_openarm_utils.process import parse_launch_args, prepare_remote_hardware
 
 from real_base import (
     ensure_sudo,
     run_hardware,
-    run_imu,
     run_lowlevel,
     run_mujoco,
     run_state_estimator,
@@ -145,6 +145,7 @@ def run_keyboard() -> None:
 
 
 def main() -> None:
+    args = parse_launch_args("Drive the real base from the keyboard.")
     if ControlMode.parse(general_config.control_mode) is not ControlMode.BASE_ONLY:
         raise SystemExit(
             "scripts/control_base.py only runs with general.control_mode = 'base-only' "
@@ -152,28 +153,31 @@ def main() -> None:
             "use scripts/real_vr.py for the arms."
         )
 
-    from g7_openarm_hardware.imu_node import find_mti_port
+    if args.remote_hardware:
+        prepare_remote_hardware()
+    else:
+        from g7_openarm_hardware.imu import find_mti_port
 
-    try:
-        find_mti_port()
-    except RuntimeError as exc:
-        raise SystemExit(
-            f"Cannot start the real base: {exc} "
-            "Connect the Xsens MTi and check that Ubuntu detects it."
-        ) from exc
+        try:
+            find_mti_port()
+        except RuntimeError as exc:
+            raise SystemExit(
+                f"Cannot start the real base: {exc} "
+                "Connect the Xsens MTi and check that Ubuntu detects it."
+            ) from exc
 
-    ensure_sudo()
+        ensure_sudo()
     ctx = mp.get_context("spawn")
 
     processes = [
         ctx.Process(target=run_mujoco, name="g7-mujoco-real"),
-        ctx.Process(target=run_hardware, name="g7-hardware"),
-        ctx.Process(target=run_imu, name="g7-imu"),
         ctx.Process(target=run_lowlevel, name="g7-lowlevel"),
         ctx.Process(target=run_state_estimator, name="g7-state-est"),
         ctx.Process(target=run_wbc, name="g7-wbc"),
         ctx.Process(target=run_keyboard, name="g7-keyboard"),
     ]
+    if not args.remote_hardware:
+        processes.insert(1, ctx.Process(target=run_hardware, name="g7-hardware"))
 
     for process in processes:
         process.start()

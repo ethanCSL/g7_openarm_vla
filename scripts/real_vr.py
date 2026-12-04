@@ -10,6 +10,7 @@ from pathlib import Path
 
 from g7_openarm_config import general_config
 from g7_openarm_utils.layout import BASE_ENABLED
+from g7_openarm_utils.process import parse_launch_args, prepare_remote_hardware
 
 LOG_ROOT = Path("logs")
 
@@ -60,12 +61,6 @@ def run_hardware() -> None:
     from g7_openarm_hardware.hardware_node import main
 
     run_silently(main, "hardware")
-
-
-def run_imu() -> None:
-    from g7_openarm_hardware.imu_node import main
-
-    run_silently(lambda: main(virtual=not BASE_ENABLED), "imu")
 
 
 def run_lowlevel() -> None:
@@ -143,8 +138,11 @@ def ensure_sudo() -> None:
 
 
 def main() -> None:
-    if BASE_ENABLED:
-        from g7_openarm_hardware.imu_node import find_mti_port
+    args = parse_launch_args("Run the real robot with the Quest VR teleoperation.")
+    if args.remote_hardware:
+        prepare_remote_hardware()
+    elif BASE_ENABLED:
+        from g7_openarm_hardware.imu import find_mti_port
 
         try:
             find_mti_port()
@@ -154,19 +152,20 @@ def main() -> None:
                 "Connect the Xsens MTi and check that Ubuntu detects it."
             ) from exc
 
-    ensure_sudo()
+    if not args.remote_hardware:
+        ensure_sudo()
     ctx = mp.get_context("spawn")
 
     processes = [
         ctx.Process(target=run_mujoco, name="g7-mujoco-real"),
-        ctx.Process(target=run_hardware, name="g7-hardware"),
-        ctx.Process(target=run_imu, name="g7-imu"),
         ctx.Process(target=run_lowlevel, name="g7-lowlevel"),
         ctx.Process(target=run_state_estimator, name="g7-state-est"),
         ctx.Process(target=run_vr, name="g7-vr"),
         ctx.Process(target=run_monitor, name="g7-monitor"),
         ctx.Process(target=run_wbc, name="g7-wbc"),
     ]
+    if not args.remote_hardware:
+        processes.insert(1, ctx.Process(target=run_hardware, name="g7-hardware"))
 
     for process in processes:
         process.start()

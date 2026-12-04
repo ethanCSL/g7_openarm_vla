@@ -9,6 +9,7 @@ from unitree_sdk2py.idl.default import (
 
 from g7_openarm_config import general_config
 from g7_openarm_idl import Odom, WBCLowCmd, WBCLowCmd_default
+from g7_openarm_utils.hardware_link import check_hardware_groups, stamp_command
 from g7_openarm_utils.layout import ARM_JOINT, Joint, low_idx
 from g7_openarm_utils.unitree import (
     ChannelFactoryInitialize,
@@ -27,6 +28,7 @@ class LowLevelNode:
         self.lowstate_ready = threading.Event()
 
         self.lowstate: HGLowState_ | None = None
+        self.lowstate_received_at = 0.0
         self.odom: Odom | None = None
         self.wbclowcmd: WBCLowCmd | None = None
 
@@ -38,6 +40,7 @@ class LowLevelNode:
         if not self.lowstate_ready.wait(timeout=5.0):
             raise RuntimeError("Timeout waiting for first lowstate message")
         assert self.lowstate is not None
+        check_hardware_groups(self.lowstate)
 
         self.controller = Controller()
         self.controller.initialize(self.lowstate)
@@ -55,6 +58,7 @@ class LowLevelNode:
         ]
         self.start_time: float | None = None
         self.last_warning = 0.0
+        self.lowstate_stale = False
         if initial:
             print(
                 "lowlevel: moving arms to initial_pos over "
@@ -73,6 +77,7 @@ class LowLevelNode:
         return np.array([lowstate.motor_state[low_idx(j)].dq for j in ARM_JOINT], dtype=np.float64)
 
     def lowstate_handle(self, msg: HGLowState_):
+        self.lowstate_received_at = time.monotonic()
         self.lowstate = msg
         self.lowstate_ready.set()
 
@@ -100,6 +105,22 @@ class LowLevelNode:
             return
 
         now = time.monotonic()
+
+        # With the hardware on another computer rt/lowstate can stop. Stop sending
+        # commands (the hardware then holds) and stop integrating the reference,
+        # so the arms resume from where they were held.
+        stale = now - self.lowstate_received_at > config.lowstate_timeout
+        if stale != self.lowstate_stale:
+            self.lowstate_stale = stale
+            print(
+                "lowlevel: rt/lowstate stopped, not sending rt/lowcmd"
+                if stale
+                else "lowlevel: rt/lowstate is back, sending rt/lowcmd",
+                flush=True,
+            )
+        if stale:
+            return
+
         if self.start_time is None:
             self.start_time = now
         t = now - self.start_time
@@ -130,6 +151,7 @@ class LowLevelNode:
             wbclowcmd = self._own_command(t)
 
         lowcmd = self.controller.update(lowstate, odom, wbclowcmd)
+        stamp_command(lowcmd, lowstate)
         self.lowcmd_pub.Write(lowcmd)
 
 

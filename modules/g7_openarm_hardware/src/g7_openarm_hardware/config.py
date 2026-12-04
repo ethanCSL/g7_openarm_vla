@@ -34,6 +34,11 @@ class HardwareConfig(BaseConfig):
     left_gripper_close: float
     right_gripper_open: float
     right_gripper_close: float
+    # Seconds without a new rt/lowcmd before the wheels stop and the joints hold.
+    cmd_timeout: float
+    # Largest arm joint error [rad] between a command and the measured position that
+    # the hardware accepts when it starts or resumes applying rt/lowcmd.
+    resume_tolerance: float
     dds: DDSConfig
 
     def __post_init__(self) -> None:
@@ -42,6 +47,17 @@ class HardwareConfig(BaseConfig):
 
         if self.imu_hz <= 0:
             raise ValueError(f"hardware.imu_hz must be positive, got {self.imu_hz}")
+
+        if not self.cmd_timeout > 1.0 / self.hz:
+            raise ValueError(
+                "hardware.cmd_timeout must be longer than one hardware period, "
+                f"got {self.cmd_timeout}"
+            )
+
+        if not self.resume_tolerance > 0.0:
+            raise ValueError(
+                f"hardware.resume_tolerance must be positive, got {self.resume_tolerance}"
+            )
 
         for field, value in (
             ("hardware.base_can", self.base_can),
@@ -70,12 +86,13 @@ class HardwareConfig(BaseConfig):
             if invalid:
                 raise ValueError(f"{field} values must be -1.0 or 1.0, got {invalid!r}")
 
-        _require_sequence_length(self.base_ids, field="hardware.left_arm_offset", length=8)
-        if any(type(value) not in (int, float) for value in self.left_arm_offset):
-            raise ValueError(f"hardware.base_ids must contain only float: {self.left_arm_offset!r}")
-        _require_sequence_length(self.base_ids, field="hardware.right_arm_offset", length=8)
-        if any(type(value) not in (int, float) for value in self.right_arm_offset):
-            raise ValueError(f"hardware.base_ids must contain only float: {self.right_arm_offset!r}")
+        for field, values in (
+            ("hardware.left_arm_offset", self.left_arm_offset),
+            ("hardware.right_arm_offset", self.right_arm_offset),
+        ):
+            _require_sequence_length(values, field=field, length=9)
+            if any(type(value) not in (int, float) for value in values):
+                raise ValueError(f"{field} must contain only numbers: {values!r}")
 
     @property
     def interval(self) -> float:
@@ -121,6 +138,8 @@ class HardwareConfig(BaseConfig):
             left_gripper_close=float(section["left_gripper_close"]),
             right_gripper_open=float(section["right_gripper_open"]),
             right_gripper_close=float(section["right_gripper_close"]),
+            cmd_timeout=float(section["cmd_timeout"]),
+            resume_tolerance=float(section["resume_tolerance"]),
             dds=DDSConfig.from_mapping(data),
         )
 
