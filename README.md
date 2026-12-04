@@ -18,6 +18,115 @@ uv run scripts/run_sim.py
 ```
 
 
+## Real robot on two computers
+
+The robot computer (Jetson Thor) runs only the hardware interface: the Damiao CAN
+motors and the Xsens IMU. The controller computer (x86) runs everything else:
+lowlevel, state estimator, WBC, MuJoCo viewer, monitor and VR. They talk over DDS
+through an Ethernet cable or a switch. `real_hommi.py` (cameras) still runs on one
+computer.
+
+Without `--remote-hardware` every launcher still runs the whole stack on one
+computer, as before.
+
+### One-time setup
+
+1. **Same code on both.** Check out the same commit on both computers and run
+   `uv sync`.
+2. **Wired network.** Connect both computers with a cable or through a switch,
+   not Wi-Fi. Find each computer's wired NIC and its IPv4 address with
+   `ip -br addr` (on the G7's Thor it is `enP2p6s0`). If the switch hands out
+   addresses (DHCP), keep them. Otherwise give each NIC a static address in the
+   same subnet:
+
+   ```bash
+   NIC=enP2p6s0  # this computer's wired NIC, from `ip -br addr`
+   sudo nmcli con add type ethernet ifname "$NIC" con-name g7-link \
+     ipv4.method manual ipv4.addresses 192.168.50.10/24 ipv4.never-default yes \
+     ipv6.method disabled connection.autoconnect-priority 10
+   sudo nmcli con up g7-link
+   ```
+
+   Use `192.168.50.10/24` on Thor and `192.168.50.20/24` on the controller
+   computer. `never-default` keeps Wi-Fi as the route to the internet. Do not
+   do this on a NIC that already gets its address from DHCP: `g7-link` would
+   replace that connection. Check with `ping` in both directions.
+3. **Firewall.** If `systemctl is-active ufw` prints `active`, allow the wired
+   NIC on that computer: `sudo ufw allow in on "$NIC"`.
+4. **Matching config.** `general.control_mode`, `general.head_enabled` and
+   `dds.domain_id` in `config.toml` must be the same on both computers; the
+   controllers refuse to start when the hardware drives other joint groups.
+   Pick a `domain_id` that no other robot or ROS 2 machine on the network uses.
+
+### Run
+
+`G7_DDS_INTERFACE` selects the NIC DDS uses on each computer; it overrides
+`dds.interface`, which stays `lo` for a single computer.
+
+1. **Thor first.** It asks for sudo to set up the CAN interfaces.
+
+   ```bash
+   G7_DDS_INTERFACE=enP2p6s0 uv run scripts/real_robot.py
+   ```
+
+   It prints `hardware: driving [...] at 100 Hz, DDS domain ... on 'enP2p6s0'`,
+   then a link line every 5 s that stays `rt/lowcmd waiting` until a controller
+   sends commands. With the base enabled it first checks the IMU and prints
+   `[imu] ... -> PASS`.
+
+2. **Controller, view only.** The first time, start the viewer: it applies no
+   commands, so you can check the state safely.
+
+   ```bash
+   NIC=eno1  # the controller computer's wired NIC, from `ip -br addr`
+   G7_DDS_INTERFACE=$NIC uv run scripts/viewer.py --remote-hardware
+   ```
+
+   It prints `waiting for the hardware (rt/lowstate) ...` until Thor answers, then
+   `hardware found: driving [...]`. The MuJoCo robot should match the real one
+   and the monitor should show `rt/lowstate` near 100 Hz.
+
+3. **Controller, commanding.** With the robot supported, run a controller
+   launcher with the same flag: `real.py`, `real_vr.py`, `real_base.py` or
+   `control_base.py`.
+
+   ```bash
+   G7_DDS_INTERFACE=$NIC uv run scripts/real_vr.py --remote-hardware
+   ```
+
+   Thor prints `rt/lowcmd waiting -> active`, and its 5 s line shows
+   `rate` near 100 Hz.
+
+4. **Stop the controller first, then Thor.** When the controller stops or the
+   link drops, Thor prints `active -> hold` within 50 ms: the wheels stop and
+   the arm joints hold their last target. It resumes (`hold -> active`) when a
+   controller sends commands close to the measured pose again. Ctrl+C on Thor
+   stops the wheels but leaves the motors enabled and holding, so the arms do
+   not drop; support the arms before powering the motors off.
+
+`scripts/real_robot.py --local` runs the hardware interface alone with DDS on
+`lo`. See `modules/g7_openarm_hardware/README.md` for the link-loss behaviour,
+the IMU check and `g7-imu-probe`.
+
+### Troubleshooting
+
+| Message | Cause and fix |
+| --- | --- |
+| `channel factory init error` when a launcher starts | DDS could not start on this computer. Check that `G7_DDS_INTERFACE` names an existing NIC exactly (case-sensitive) and that the NIC has an IPv4 address. If `/tmp/cdds.LOG` belongs to another user (`ls -l /tmp/cdds.LOG`), remove it with `sudo rm /tmp/cdds.LOG`. |
+| `DDS is bound to 'lo', which the other computer cannot reach` | `G7_DDS_INTERFACE` is not set. |
+| Controller keeps printing `waiting for the hardware` | Thor is not running, or the computers cannot reach each other: check `ping`, the firewall, the NIC names and that `dds.domain_id` matches. |
+| `the hardware drives [...] but this computer's config.toml expects [...]` | `general.control_mode` or `general.head_enabled` differ between the computers. |
+| Thor repeats `not applying rt/lowcmd, ... rad from its measured position` | The controller's arm targets are far from the real arms. Restart the controller launcher. |
+| Thor prints `IMU delivery check failed` and exits | Lower the IMU adapter's USB latency timer; see `modules/g7_openarm_hardware/README.md`. |
+
+To test DDS on its own, run this on the computer that fails; it prints `DDS OK`
+when the NIC works:
+
+```bash
+G7_DDS_INTERFACE=$NIC uv run python -c "from g7_openarm_config import dds_config; from g7_openarm_utils.unitree import ChannelFactoryInitialize; print(dds_config); ChannelFactoryInitialize(dds_config.domain_id, dds_config.interface); print('DDS OK')"
+```
+
+
 ## HoMMI deployment
 
 The integrated deployment module is `modules/g7_openarm_hommi` (HoMMI

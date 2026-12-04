@@ -12,36 +12,10 @@ run on the same computer or on another one. The two sides exchange the stock
 
 ## Two computers
 
-The robot computer (Thor) runs only the hardware interface; the controller
-computer runs everything else.
-
-1. Connect the two computers with an Ethernet cable (not Wi-Fi) and give both a
-   static address in the same subnet.
-2. Check out the same commit on both. `general.control_mode`,
-   `general.head_enabled` and `dds.domain_id` in `config.toml` must match: the
-   controllers refuse to start when the hardware drives other joint groups.
-   Give every robot on the lab network its own `dds.domain_id`.
-3. Pick each computer's network card with `G7_DDS_INTERFACE` (it overrides
-   `dds.interface`, which stays `lo` for a single computer).
-4. Start the robot computer first:
-
-   ```sh
-   G7_DDS_INTERFACE=eth0 uv run scripts/real_robot.py
-   ```
-
-5. Then the controllers, with `--remote-hardware`:
-
-   ```sh
-   G7_DDS_INTERFACE=enp3s0 uv run scripts/real_vr.py --remote-hardware
-   ```
-
-   `real.py`, `real_vr.py`, `real_base.py`, `control_base.py` and `viewer.py`
-   take the flag. Without it they start the hardware interface on the same
-   computer, as before. `real_hommi.py` (cameras) still runs on one computer.
-
-Replace `eth0` and `enp3s0` with each computer's card (`ip -br addr`). If the
-controller keeps printing `waiting for the hardware`, check the cable, the
-addresses, the domain ID, and that no firewall drops UDP between the two.
+The robot computer (Thor) runs only the hardware interface
+(`scripts/real_robot.py`); the controller computer runs everything else with
+`--remote-hardware`. Setup, start order and troubleshooting are in the
+[root README](../../README.md#real-robot-on-two-computers).
 
 ## When the link drops
 
