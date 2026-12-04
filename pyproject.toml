@@ -4,7 +4,20 @@ version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
 requires-python = "==3.12.*"
-dependencies = []
+dependencies = [
+    "g7-openarm-config",
+    "g7-openarm-hardware",
+    "g7-openarm-hommi",
+    "g7-openarm-idl",
+    "g7-openarm-lowlevel",
+    "g7-openarm-monitor",
+    "g7-openarm-mujoco",
+    "g7-openarm-pinnzoo",
+    "g7-openarm-state-estimator",
+    "g7-openarm-utils",
+    "g7-openarm-vr",
+    "g7-openarm-wbc",
+]
 
 [tool.uv.workspace]
 members = [
@@ -23,6 +36,18 @@ members = [
 ]
 
 [tool.uv.sources]
+g7-openarm-config = { workspace = true }
+g7-openarm-hardware = { workspace = true }
+g7-openarm-hommi = { workspace = true }
+g7-openarm-idl = { workspace = true }
+g7-openarm-lowlevel = { workspace = true }
+g7-openarm-monitor = { workspace = true }
+g7-openarm-mujoco = { workspace = true }
+g7-openarm-pinnzoo = { workspace = true }
+g7-openarm-state-estimator = { workspace = true }
+g7-openarm-utils = { workspace = true }
+g7-openarm-vr = { workspace = true }
+g7-openarm-wbc = { workspace = true }
 hommi-dataset = { git = "https://github.com/umeow0716/hommi_dataset.git" }
 hommi-diffusion-policy = { git = "https://github.com/umeow0716/hommi_diffusion_policy.git" }
 
