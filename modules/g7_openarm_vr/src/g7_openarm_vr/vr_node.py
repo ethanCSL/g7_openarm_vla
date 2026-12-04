@@ -7,10 +7,8 @@ import numpy.typing as npt
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher
 from unitree_sdk2py.utils.hz_sample import RecurrentThread
 
-from g7_openarm_idl import Target, VRJoy
-from g7_openarm_mujoco.resources import model_directory
-from g7_openarm_utils.idl import array_to_pose, pose_to_array
-from g7_openarm_utils.mujoco import load_hand_default_pose
+from g7_openarm_idl import Target, VRJoy, array_to_pose, pose_to_array
+from g7_openarm_mujoco.mujoco_node import load_hand_default_pose
 
 from .config import config
 from .pose_mapping import RelativePoseMapper
@@ -20,11 +18,12 @@ from .udp_response import VRUDPResponse, trigger_to_gripper_openness
 
 class VRNode:
     def __init__(self) -> None:
-        self.eetarget_publisher = ChannelPublisher("rt/eetarget", EETarget)
-        self.eetarget_publisher.Init()
+        self.target_publisher = ChannelPublisher("rt/target", Target)
+        self.target_publisher.Init()
 
         self.vrjoy_publisher = ChannelPublisher("rt/vrjoy", VRJoy)
         self.vrjoy_publisher.Init()
+        self.last_joy_message: VRUDPResponse | None = None
 
         print("waiting 5 seconds for zero state pose...")
         time.sleep(5.0)
@@ -37,8 +36,8 @@ class VRNode:
             time.sleep(1.0)
         message = self.udp_receiver.latest()
 
-        with model_directory() as model_dir:
-            hand_default_pose = load_hand_default_pose((model_dir / "scene.xml").as_posix())
+        hand_default_pose = load_hand_default_pose()
+        self.look_at_point = hand_default_pose.look_at_point
 
         self.left_origin_pose = pose_to_array(hand_default_pose.left_target)
         self.right_origin_pose = pose_to_array(hand_default_pose.right_target)
@@ -50,12 +49,12 @@ class VRNode:
             right_first_pose, self.right_origin_pose
         )
 
-        self.eetarget_thread = RecurrentThread(
-            name="eetarget_thread",
-            target=self.write_eetarget,
+        self.target_thread = RecurrentThread(
+            name="target_thread",
+            target=self.write_target,
             interval=config.interval,
         )
-        self.eetarget_thread.Start()
+        self.target_thread.Start()
 
     def _wait_for_message(self) -> VRUDPResponse:
         while True:
@@ -74,7 +73,7 @@ class VRNode:
             message.right_controller.as_mujoco_pose(),
         )
 
-    def write_eetarget(self) -> None:
+    def write_target(self) -> None:
         message = self.udp_receiver.latest()
         if message is None:
             return
@@ -83,15 +82,21 @@ class VRNode:
         left_target = self.left_pose_mapper.map(left_pose)
         right_target = self.right_pose_mapper.map(right_pose)
 
-        self.eetarget_publisher.Write(
-            EETarget(
+        self.target_publisher.Write(
+            Target(
                 array_to_pose(left_target),
                 array_to_pose(right_target),
                 trigger_to_gripper_openness(message.left_trigger),
                 trigger_to_gripper_openness(message.right_trigger),
+                self.look_at_point,
             )
         )
 
+        # Republish the arm target at the configured rate, but only send a
+        # joystick sample once so WBC can detect a lost Quest stream.
+        if message is self.last_joy_message:
+            return
+        self.last_joy_message = message
         self.vrjoy_publisher.Write(
             VRJoy(
                 lx=float(np.clip(message.lsx, -1.0, 1.0)),

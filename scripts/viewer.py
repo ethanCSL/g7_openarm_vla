@@ -51,7 +51,7 @@ def run_silently(target: Callable[[], None], folder_name: str) -> None:
 def run_mujoco() -> None:
     from g7_openarm_mujoco.mujoco_node import main
 
-    run_silently(lambda : main(is_sim=False, is_vr=False, is_hommi=False), "mujoco")
+    run_silently(lambda : main(is_sim=False, is_vr=False, is_hommi=False, fixed=True), "mujoco")
 
 
 def run_hardware() -> None:

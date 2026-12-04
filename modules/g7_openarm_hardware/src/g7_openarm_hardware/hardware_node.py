@@ -101,17 +101,19 @@ def get_enable_interfaces() -> list[str]:
 
 def _read_base(device: dc.DamiaoCAN, lowstate: HGLowState_):
     dev_list = device.get_motors()
-    assert len(dev_list) == 9
+    assert len(dev_list) == 8
 
     low_list = [
         lowstate.motor_state[low_idx(joint)] for joint in BASE_JOINT
     ]
     
+    record = []
     for i, (dev, low) in enumerate(zip(dev_list, low_list)):
+        record.append(dev.get_position() * config.base_direction[i])
         low.q  = dev.get_position() * config.base_direction[i]
         low.dq = dev.get_velocity() * config.base_direction[i]
         low.tau_est = dev.get_torque() * config.base_direction[i]
-
+    print(record)
 
 def _read_left_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
     dev_list = device.get_motors()

@@ -49,9 +49,9 @@ def run_silently(target: Callable[[], None], folder_name: str) -> None:
 
 
 def run_mujoco() -> None:
-    from g7_openarm_mujoco.vr_sim_node import main
+    from g7_openarm_mujoco.mujoco_node import main
 
-    run_silently(main, "mujoco")
+    run_silently(lambda: main(is_sim=True, is_vr=True, is_hommi=False), "mujoco")
 
 
 def run_lowlevel() -> None:
@@ -69,7 +69,7 @@ def run_state_estimator() -> None:
 def run_wbc() -> None:
     from g7_openarm_wbc.wbc_node import main
 
-    run_silently(main, "wbc")
+    run_silently(lambda: main(is_vr=True), "wbc")
 
 
 def run_vr() -> None:

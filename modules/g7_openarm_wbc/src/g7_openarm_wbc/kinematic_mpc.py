@@ -6,7 +6,14 @@ from scipy import sparse
 
 
 class KinematicMPC:
-    def __init__(self, nu, velocity_limit, acceleration_limit, task_limit, dt=0.01, horizon=20):
+    def __init__(
+        self, nu, velocity_limit, acceleration_limit, task_limit, dt=0.01, horizon=20,
+        position_lower=None, position_upper=None,
+    ):
+        """position_lower/upper: optional per-input joint position limits (rad),
+        +-np.inf for unlimited inputs such as the base. When given, solve()
+        needs the current positions q0 and tightens each input's velocity
+        bound toward a limit so the joint can stop before reaching it."""
         self.nu = nu
         self.dt = dt
         self.horizon = horizon
@@ -82,6 +89,16 @@ class KinematicMPC:
         rate_bound = np.tile(self.acceleration_limit * dt, N - 1)
         self._lower = np.r_[np.zeros(nx), -bound, -task_bound, -rate_bound]
         self._upper = np.r_[np.zeros(nx), bound, task_bound, rate_bound]
+
+        self.has_position_limits = position_lower is not None or position_upper is not None
+        if self.has_position_limits:
+            lower = np.full(nu, -np.inf) if position_lower is None else np.asarray(position_lower, dtype=np.float64)
+            upper = np.full(nu, np.inf) if position_upper is None else np.asarray(position_upper, dtype=np.float64)
+            if lower.shape != (nu,) or upper.shape != (nu,) or np.any(lower > upper):
+                raise ValueError("position limits must be length-nu arrays with lower <= upper")
+            self.position_lower = lower
+            self.position_upper = upper
+            self._vel_rows = slice(nx, 2 * nx)
         self._qp = osqp.OSQP()
         self._qp.setup(
             P=self.P, q=np.zeros(2 * nx), A=self.A,
@@ -90,7 +107,39 @@ class KinematicMPC:
             eps_abs=1e-4, eps_rel=1e-4, max_iter=400,
         )
 
-    def solve(self, u_ik, F, W, J_task):
+    def velocity_bounds(self, q0):
+        """Per-input velocity bounds that respect the joint position limits.
+
+        Toward a limit at distance d the speed is capped by
+        min(velocity_limit, sqrt(2 * a * d), d / dt): the joint can still brake
+        at the acceleration limit, and one step never crosses the limit.
+        A joint already at or beyond a limit may not move further out, so
+        u = 0 always stays feasible. These only tighten the existing velocity
+        box, so the QP structure (and its solve time) is unchanged.
+        """
+        q0 = np.asarray(q0, dtype=np.float64)
+        if q0.shape != (self.nu,) or not np.all(np.isfinite(q0)):
+            raise ValueError("q0 must be nu finite joint positions")
+
+        def cap(distance):
+            d = np.maximum(distance, 0.0)
+            with np.errstate(invalid="ignore"):
+                limit = np.minimum.reduce([
+                    self.velocity_limit,
+                    np.sqrt(2.0 * self.acceleration_limit * d),
+                    d / self.dt,
+                ])
+            return np.where(np.isfinite(distance), limit, self.velocity_limit)
+
+        return -cap(q0 - self.position_lower), cap(self.position_upper - q0)
+
+    def solve(self, u_ik, F, W, J_task, q0=None):
+        if self.has_position_limits:
+            if q0 is None:
+                raise ValueError("q0 is required when position limits are configured")
+            v_lo, v_hi = self.velocity_bounds(q0)
+            self._lower[self._vel_rows] = np.tile(v_lo, self.horizon)
+            self._upper[self._vel_rows] = np.tile(v_hi, self.horizon)
         W = 0.5 * (W + W.T)
         Fx = F.T @ W
         Hx = Fx @ F
@@ -114,7 +163,10 @@ class KinematicMPC:
         if self.nt:
             Ax[self._task_entries] = J_task[self._task_rows, self._task_cols]
         try:
-            self._qp.update(Px=Px, Ax=Ax, q=q)
+            if self.has_position_limits:
+                self._qp.update(Px=Px, Ax=Ax, q=q, l=self._lower, u=self._upper)
+            else:
+                self._qp.update(Px=Px, Ax=Ax, q=q)
             result = self._qp.solve()
             ok = (
                 result.info.status_val in (1, 2)

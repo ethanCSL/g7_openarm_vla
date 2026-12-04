@@ -77,16 +77,51 @@ def model_directory() -> "Generator[Path]":
         yield path
 
 
+def load_hand_default_pose(qpos_index_register: IndexRegister | None = None) -> Target:
+    """Load the default target, applying configured initial joints when a register is provided."""
+    with model_directory() as model_dir:
+        model = mujoco.MjModel.from_xml_path((model_dir / "scene.xml").as_posix())
+    data = mujoco.MjData(model)
+    if qpos_index_register is not None:
+        for joint_config, qpos in general_config.initial_pos.items():
+            joint = Joint.name_to_joint(joint_config)
+            if joint is Joint.R8 or Joint is Joint.L8:
+                continue
+            if not RIGHT_ARM_ENABLED and joint in RIGHT_ARM_JOINT:
+                continue
+            if not LEFT_ARM_ENABLED  and joint in LEFT_ARM_JOINT:
+                continue
+            data.qpos[qpos_index_register.get(joint)] = qpos
+
+    mujoco.mj_forward(model, data)
+
+    head       = data.body(KinBody.HEAD)
+    left_hand  = data.body(KinBody.L_TCP)
+    right_hand = data.body(KinBody.R_TCP)
+
+    head_pos   = np.asarray(head.xpos, dtype=np.float64)
+    left_pose  = np.concatenate((left_hand.xpos, left_hand.xquat), dtype=np.float64)
+    right_pose = np.concatenate((right_hand.xpos, right_hand.xquat), dtype=np.float64)
+
+    result = Target_default()
+    result.left_target   = array_to_pose(left_pose)
+    result.right_target  = array_to_pose(right_pose)
+    result.look_at_point = Point_(x=head_pos[0]+0.1, y=head_pos[1], z=head_pos[2])
+    return result
+
+
 class MujocoNode:
     def __init__(
         self,
         is_sim: bool,
         is_vr: bool,
         is_hommi: bool,
+        fixed: bool,
     ) -> None:
         self.is_sim   = is_sim
         self.is_vr    = is_vr
         self.is_hommi = is_hommi
+        self.fixed    = fixed
 
         self.qpos_index_register = IndexRegister()
         self.dof_index_register  = IndexRegister()
@@ -281,6 +316,13 @@ class MujocoNode:
                     self.data.qpos[self.qpos_index_register.get(joint)] = qpos
                     self.data.qvel[self.dof_index_register.get(joint)] = qvel
 
+            if self.fixed:
+                self.data.qpos[:7] = 0.0
+                self.data.qpos[2]  = 0.160631
+                self.data.qpos[3]  = 1.0
+                self.data.qvel[:6] = 0.0
+                self.data.qacc[:6] = 0.0
+
             mujoco.mj_step(self.model, self.data)
 
     def viewer_loop(self):
@@ -349,44 +391,10 @@ class MujocoNode:
         if self.quat_slice is None:
             raise RuntimeError("quat not found.")
 
-    def load_hand_default_pose(self) -> Target:
-        """Load the default left/right TCP poses from a MuJoCo XML model."""
-        with model_directory() as model_dir:
-            model_path = (model_dir / "scene.xml").as_posix()
-        model = mujoco.MjModel.from_xml_path(model_path)
-        data = mujoco.MjData(model)
-        for joint_config, qpos in general_config.initial_pos.items():
-            if self.is_vr:
-                continue
-            joint = Joint.name_to_joint(joint_config)
-            if joint is Joint.R8 or Joint is Joint.L8:
-                continue
-            if not RIGHT_ARM_ENABLED and joint in RIGHT_ARM_JOINT:
-                continue
-            if not LEFT_ARM_ENABLED  and joint in LEFT_ARM_JOINT:
-                continue
-            data.qpos[self.qpos_index_register.get(joint)] = qpos
-                
-        mujoco.mj_forward(model, data)
-
-        head       = data.body(KinBody.HEAD)
-        left_hand  = data.body(KinBody.L_TCP)
-        right_hand = data.body(KinBody.R_TCP)
-        
-        head_pos   = np.asarray(head.xpos, dtype=np.float64)
-        left_pose  = np.concatenate((left_hand.xpos, left_hand.xquat), dtype=np.float64)
-        right_pose = np.concatenate((right_hand.xpos, right_hand.xquat), dtype=np.float64)
-        
-        result = Target_default()
-        result.left_target   = array_to_pose(left_pose)
-        result.right_target  = array_to_pose(right_pose)
-        result.look_at_point = Point_(x=head_pos[0]+0.1, y=head_pos[1], z=head_pos[2])
-        return result
-
     def build_model(self) -> Tuple[mujoco.MjModel, mujoco.MjData]:
         with model_directory() as model_dir:
             model_path = (model_dir / "scene.xml").as_posix()
-        default_pose = self.load_hand_default_pose()
+        default_pose = load_hand_default_pose(None if self.is_vr else self.qpos_index_register)
         
         spec = mujoco.MjSpec.from_file(model_path)
         spec.option.timestep = 1.0 / config.hz
@@ -445,14 +453,14 @@ class MujocoNode:
 
         return model, data
 
-def main(is_sim=True, is_vr=False, is_hommi=False):
+def main(is_sim=True, is_vr=False, is_hommi=False, fixed=False):
     atexit.register(force_kill)
     signal.signal(signal.SIGINT, force_kill)
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
-    node = MujocoNode(is_sim, is_vr, is_hommi)
+    node = MujocoNode(is_sim, is_vr, is_hommi, fixed)
     while True:
         time.sleep(1)
 
 
 if __name__ == "__main__":
-    main(is_sim=True, is_vr=False, is_hommi=False)
+    main(is_sim=True, is_vr=False, is_hommi=False, fixed=False)

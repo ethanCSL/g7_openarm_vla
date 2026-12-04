@@ -9,6 +9,7 @@ from multiprocessing.context import SpawnProcess
 from pathlib import Path
 
 from g7_openarm_config import general_config
+from g7_openarm_utils.layout import BASE_ENABLED
 
 LOG_ROOT = Path("logs")
 
@@ -50,9 +51,9 @@ def run_silently(target: Callable[[], None], folder_name: str) -> None:
 
 
 def run_mujoco() -> None:
-    from g7_openarm_mujoco.vr_real_node import main
+    from g7_openarm_mujoco.mujoco_node import main
 
-    run_silently(main, "mujoco")
+    run_silently(lambda: main(is_sim=False, is_vr=True, is_hommi=False), "mujoco")
 
 
 def run_hardware() -> None:
@@ -62,12 +63,9 @@ def run_hardware() -> None:
 
 
 def run_imu() -> None:
-    if general_config.base_actuation_enabled:
-        from g7_openarm_hardware.imu_node import main
-    else:
-        from g7_openarm_hardware.virtual_imu_node import main
+    from g7_openarm_hardware.imu_node import main
 
-    run_silently(main, "imu")
+    run_silently(lambda: main(virtual=not BASE_ENABLED), "imu")
 
 
 def run_lowlevel() -> None:
@@ -85,7 +83,7 @@ def run_state_estimator() -> None:
 def run_wbc() -> None:
     from g7_openarm_wbc.wbc_node import main
 
-    run_silently(main, "wbc")
+    run_silently(lambda: main(is_vr=True, log_tracking=True), "wbc")
 
 
 def run_vr() -> None:
@@ -145,6 +143,17 @@ def ensure_sudo() -> None:
 
 
 def main() -> None:
+    if BASE_ENABLED:
+        from g7_openarm_hardware.imu_node import find_mti_port
+
+        try:
+            find_mti_port()
+        except RuntimeError as exc:
+            raise SystemExit(
+                f"Cannot start real VR with the base enabled: {exc} "
+                "Connect the Xsens MTi and check that Ubuntu detects it."
+            ) from exc
+
     ensure_sudo()
     ctx = mp.get_context("spawn")
 

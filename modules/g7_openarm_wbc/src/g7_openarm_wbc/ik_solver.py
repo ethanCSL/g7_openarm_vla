@@ -34,6 +34,8 @@ from .utils import (
 )
 from .kinematic_mpc import KinematicMPC
 
+ARM_POSITION_LIMIT_MARGIN = 0.03  # rad, kept clear of each arm joint limit
+
 if TYPE_CHECKING:
     from g7_openarm_idl import Target, Odom
     from unitree_sdk2py.idl.default import HGLowState_
@@ -174,9 +176,25 @@ class G7OpenArmLQR():
         accel_max = np.tile(arm_accel_max, 2)
         if BASE_ENABLED:
             accel_max = np.r_[[2.0, 2.0, 4.0], accel_max]
+        # Joint position limits (J1..J7, same values as the lowlevel
+        # reference generator / MJCF ranges). The lowlevel node brakes at
+        # these limits; without them here the MPC would plan motion through a
+        # blocked joint, and the remaining joints, moving as planned, would
+        # drive the hand the wrong way (e.g. R2 at -0.17 rad when the right
+        # hand crosses the midline). A small margin keeps the plan off the
+        # lowlevel braking zone.
+        arm_pos_min = np.array([-1.39, -0.17, -0.52, -2.44, -1.57, -0.78, -1.57])
+        arm_pos_max = np.array([ 3.49,  3.31,  1.04,  0.00,  1.57,  0.78,  1.57])
+        margin = ARM_POSITION_LIMIT_MARGIN
+        pos_lower = np.full(self.nu, -np.inf)
+        pos_upper = np.full(self.nu, np.inf)
+        for arm_slice in (self.u_left_slice, self.u_right_slice):
+            pos_lower[arm_slice] = arm_pos_min + margin
+            pos_upper[arm_slice] = arm_pos_max - margin
         self.mpc = KinematicMPC(
             self.nu, vel_max, accel_max, task_limits,
             dt=0.01, horizon=20,
+            position_lower=pos_lower, position_upper=pos_upper,
         )
 
     def task_state_from_x_lib(
@@ -551,12 +569,17 @@ class G7OpenArmLQR():
             joint_idx = arm_slice.start + 3
             mpc_weight[joint_idx, joint_idx] += 2.0 * active
         F = self.bounded_ik_feedback(state, task_eval, Jkin, A_pos, A_ori)
+        q0 = np.zeros(self.nu, dtype=np.float64)  # base inputs are unlimited
+        q0[self.u_left_slice] = lib_x[self.left_arm_indices]
+        q0[self.u_right_slice] = lib_x[self.right_arm_indices]
         u = self.mpc.solve(
             u_nom, F, mpc_weight,
             self.task_velocity_jacobian(state, Jkin),
+            q0=q0,
         )
         if u is None:
-            u = u_nom
+            # QP fallback: still never drive a joint into its position limit.
+            u = np.clip(u_nom, *self.mpc.velocity_bounds(q0))
         if not LEFT_ARM_ENABLED:
             u[self.u_left_slice]  = 0.0
         if not RIGHT_ARM_ENABLED:

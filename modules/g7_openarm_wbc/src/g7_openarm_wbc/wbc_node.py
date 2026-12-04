@@ -17,7 +17,7 @@ from g7_openarm_utils import (
 )
 from unitree_sdk2py.idl.default import HGLowState_
 
-from .base_filter import LowPassFilter
+from .base_filter import LowPassFilter, SlewRateLimiter
 from .config import config
 from .ik_solver import G7OpenArmLQR
 from .tracking_log import TrackingLogger
@@ -33,7 +33,7 @@ def gripper_openness(value: float) -> float:
 
 def vr_joy_to_body_command(joy: VRJoy):
     axes = np.clip(
-        np.array([joy.ly * 0.5, -joy.lx * 0.5, -joy.rx * 0.5], dtype=np.float64),
+        np.array([joy.ly * 0.1, -joy.lx * 0.1, -joy.rx * 0.4], dtype=np.float64),
         -0.3,
         0.3,
     )
@@ -48,18 +48,21 @@ class WBCNode:
         self.base_lpf = LowPassFilter(
             sample_hz=config.hz, cutoff_hz=config.base_lpf_cutoff_hz
         )
+        self.base_slew = SlewRateLimiter(
+            sample_hz=config.hz,
+            max_accel=config.base_max_accel,
+            max_decel=config.base_max_decel,
+        )
 
         self.target: Target | None = None
         self.lowstate: HGLowState_ | None = None
         self.odom: Odom | None = None
-        self.vrjoy: VRJoy | None = None
-
-        self.vr_joy_received_at = 0.0
+        self.vrjoy: tuple[VRJoy, float] | None = None
 
         self.target_sub  = build_sub("rt/target", Target, self.target_handler)
         self.lowstate_sub  = build_sub("rt/lowstate", HGLowState_, self.lowstate_handler)
         self.odom_sub      = build_sub("rt/odom", Odom, self.odom_handler)
-        self.vrjoy_sub     = build_sub("rt/vrjoy", Target, self.vrjoy_handler)
+        self.vrjoy_sub     = build_sub("rt/vrjoy", VRJoy, self.vrjoy_handler, self.is_vr)
         self.wbclowcmd_pub = build_pub("rt/wbclowcmd", WBCLowCmd)
 
         self.wbclowcmd_thread = build_thread(config.hz, self.control_loop)
@@ -74,7 +77,7 @@ class WBCNode:
         self.odom = msg
 
     def vrjoy_handler(self, msg: VRJoy):
-        self.vrjoy = msg
+        self.vrjoy = (msg, time.monotonic())
 
     def control_loop(self):
         if self.wbclowcmd_pub is None:
@@ -84,12 +87,14 @@ class WBCNode:
 
         body_cmd = None
         if self.is_vr:
-            if self.vrjoy is None:
+            vrjoy = self.vrjoy
+            if vrjoy is None:
                 return
-            joy_is_fresh = time.monotonic() - self.vr_joy_received_at <= 0.25
-            if not joy_is_fresh:
-                return
-            body_cmd = vr_joy_to_body_command(self.vrjoy)
+            joy, received_at = vrjoy
+            if time.monotonic() - received_at <= 0.25:
+                body_cmd = vr_joy_to_body_command(joy)
+            else:
+                body_cmd = (0.0, 0.0, 0.0)
 
         result = self.solver.solve_once(self.lowstate, self.odom, self.target)
         if self.tracking_log is not None:
@@ -97,7 +102,7 @@ class WBCNode:
         cmd = WBCLowCmd_default()
         cmd.dq_des = result[3:17].tolist()
         raw_base_cmd = body_cmd if body_cmd is not None else result[:3]
-        cmd.mobile = self.base_lpf.update(raw_base_cmd).tolist()
+        cmd.mobile = self.base_slew.update(self.base_lpf.update(raw_base_cmd)).tolist()
         if general_config.head_enabled:
             cmd.head = result[-2:].tolist()
             cmd.head[0] = max(-0.7, cmd.head[0])
