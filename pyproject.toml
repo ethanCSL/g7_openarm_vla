@@ -12,6 +12,7 @@ dependencies = [
     "g7-openarm-lowlevel",
     "g7-openarm-monitor",
     "g7-openarm-mujoco",
+    "g7-openarm-optitrack",
     "g7-openarm-pinnzoo",
     "g7-openarm-state-estimator",
     "g7-openarm-utils",
@@ -28,6 +29,7 @@ members = [
     "modules/g7_openarm_lowlevel",
     "modules/g7_openarm_monitor",
     "modules/g7_openarm_mujoco",
+    "modules/g7_openarm_optitrack",
     "modules/g7_openarm_pinnzoo",
     "modules/g7_openarm_state_estimator",
     "modules/g7_openarm_utils",
@@ -43,6 +45,7 @@ g7-openarm-idl = { workspace = true }
 g7-openarm-lowlevel = { workspace = true }
 g7-openarm-monitor = { workspace = true }
 g7-openarm-mujoco = { workspace = true }
+g7-openarm-optitrack = { workspace = true }
 g7-openarm-pinnzoo = { workspace = true }
 g7-openarm-state-estimator = { workspace = true }
 g7-openarm-utils = { workspace = true }
@@ -82,6 +85,7 @@ known-first-party = [
     "g7_openarm_lowlevel",
     "g7_openarm_monitor",
     "g7_openarm_mujoco",
+    "g7_openarm_optitrack",
     "g7_openarm_pinnzoo",
     "g7_openarm_state_estimator",
     "g7_openarm_utils",

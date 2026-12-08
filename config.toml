@@ -32,6 +32,15 @@ right_gripper_close = -2.635
 cmd_timeout      = 0.05 # s without a new rt/lowcmd before the wheels stop and the joints hold
 resume_tolerance = 0.2  # rad, largest arm joint error a command may have when it starts or resumes moving the arms
 
+[optitrack]
+# mocap4ros2 OptiTrack driver: its /pose_stamped/<body> topics are read over DDS (scripts/optitrack.py)
+domain_id = 23                # ROS_DOMAIN_ID of the driver
+interface = ""                # NIC for that domain; "" lets CycloneDDS pick
+topic_prefix = "pose_stamped"
+base_body  = "base_link"      # Motive rigid body on the base
+left_body  = "openarm_left"   # on the left end effector
+right_body = "openarm_right"  # on the right end effector
+
 [lowlevel]
 hz = 100.0
 natural_frequency = [ 3.5, 3.5, 3.0, 3.0, 6.0, 6.0, 6.0 ] # Hz

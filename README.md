@@ -127,6 +127,23 @@ G7_DDS_INTERFACE=$NIC uv run python -c "from g7_openarm_config import dds_config
 ```
 
 
+## OptiTrack ground truth
+
+`scripts/optitrack.py` compares the arm TCPs from forward kinematics with OptiTrack.
+It reads the mocap4ros2 driver's `/pose_stamped/<body>` topics directly (no rclpy) next
+to `rt/lowstate`, and only listens. Rigid bodies and the driver's `ROS_DOMAIN_ID` are in
+`[optitrack]` of `config.toml`.
+
+```bash
+uv run scripts/optitrack.py static    # capture still poses, fit where the rigid bodies sit
+uv run scripts/optitrack.py dynamic   # live OptiTrack vs FK while the arms move
+uv run scripts/optitrack.py plot      # figures of the newest recording
+```
+
+Recordings, calibrations and figures go to `logs/optitrack/`. See
+[`modules/g7_openarm_optitrack/README.md`](modules/g7_openarm_optitrack/README.md).
+
+
 ## HoMMI deployment
 
 The integrated deployment module is `modules/g7_openarm_hommi` (HoMMI
