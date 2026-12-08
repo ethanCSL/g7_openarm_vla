@@ -134,13 +134,34 @@ It reads the mocap4ros2 driver's `/pose_stamped/<body>` topics directly (no rclp
 to `rt/lowstate`, and only listens. Rigid bodies and the driver's `ROS_DOMAIN_ID` are in
 `[optitrack]` of `config.toml`.
 
+It runs on the controller computer, together with the OptiTrack driver. Thor runs
+the hardware as in [Real robot on two computers](#real-robot-on-two-computers), and
+the Motive PC streams to the controller computer over the same switch:
+
 ```bash
-uv run scripts/optitrack.py static    # capture still poses, fit where the rigid bodies sit
-uv run scripts/optitrack.py dynamic   # live OptiTrack vs FK while the arms move
-uv run scripts/optitrack.py plot      # figures of the newest recording
+# Thor
+G7_DDS_INTERFACE=enP2p6s0 uv run scripts/real_robot.py
+
+# controller computer, terminal 1: OptiTrack driver (configures and activates itself)
+source /opt/ros/humble/setup.bash && source ~/test/mocap_ws/install/setup.bash
+export ROS_DOMAIN_ID=23
+ros2 launch mocap_optitrack_driver optitrack2.launch.py
+
+# controller computer, terminal 2: something that moves the arms
+NIC=enx7cc2c65314b0  # the controller computer's wired NIC, from `ip -br addr`
+G7_DDS_INTERFACE=$NIC uv run scripts/real_vr.py --remote-hardware
+
+# controller computer, terminal 3
+NIC=enx7cc2c65314b0
+G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static    # still poses: fit where the rigid bodies sit
+G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py dynamic   # live OptiTrack vs FK while the arms move
+uv run scripts/optitrack.py plot                            # figures of the newest recording
 ```
 
-Recordings, calibrations and figures go to `logs/optitrack/`. See
+The live windows need a display: run them in the controller computer's desktop
+(or remote desktop), over `ssh -X`, or add `--no-live` on a plain SSH session.
+Recordings, calibrations and figures go to `logs/optitrack/`. Network diagram,
+driver setup, every key and troubleshooting:
 [`modules/g7_openarm_optitrack/README.md`](modules/g7_openarm_optitrack/README.md).
 
 
