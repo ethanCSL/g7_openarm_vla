@@ -10,7 +10,7 @@ from typing import Any
 
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import IMUState_, LowCmd_, LowState_
 
-from g7_openarm_idl import Odom, Target, UIRequest, UIResponse, WBCLowCmd
+from g7_openarm_idl import Mocap, Odom, Target, UIRequest, UIResponse, WBCLowCmd
 from g7_openarm_utils import ChannelFactoryInitialize, build_pub, build_sub
 
 from .config import config
@@ -18,6 +18,8 @@ from .config import config
 # A request disappears when its owner stops republishing it for this long.
 REQUEST_TTL = 3.0  # s
 KEY_NAMES = {"\r": "enter", "\n": "enter", " ": "space"}
+# The mocap panel hides once rt/mocap has been silent for this long.
+MOCAP_TTL = 1.0  # s
 
 
 class HzMonitor:
@@ -49,6 +51,41 @@ class HzMonitor:
         self._start = time.monotonic()
 
         return self._hz
+
+
+class MocapPanel:
+    """Latest rt/mocap sample, rendered only while the topic is alive."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._msg: Mocap | None = None
+        self._seen = 0.0
+        self._sub = build_sub("rt/mocap", Mocap, self._on_mocap)
+
+    def _on_mocap(self, msg: Mocap) -> None:
+        with self._lock:
+            self._msg = msg
+            self._seen = time.monotonic()
+
+    def lines(self) -> list[str]:
+        with self._lock:
+            msg, seen = self._msg, self._seen
+        if msg is None or time.monotonic() - seen > MOCAP_TTL:
+            return []
+        out = [
+            "== mocap " + "=" * 51,
+            f"frame {msg.frame_number}  t={msg.timestamp:.3f}s",
+            f"{'':<12} {'ok':>3} {'x':>8} {'y':>8} {'z':>8}"
+            f" {'qw':>7} {'qx':>7} {'qy':>7} {'qz':>7}",
+        ]
+        for name in ("base_link", "left_target", "right_target"):
+            p = getattr(msg, name)
+            ok = "yes" if p.tracking_valid else "NO"
+            out.append(
+                f"{name:<12} {ok:>3} {p.x:8.4f} {p.y:8.4f} {p.z:8.4f}"
+                f" {p.qw:7.4f} {p.qx:7.4f} {p.qy:7.4f} {p.qz:7.4f}"
+            )
+        return out
 
 
 class RequestBoard:
@@ -135,9 +172,16 @@ class TerminalKeys:
             self._fd = None
 
 
-def render(monitors: list[HzMonitor], requests: list[UIRequest], keys_ok: bool, note: str) -> str:
+def render(
+    monitors: list[HzMonitor],
+    mocap: MocapPanel,
+    requests: list[UIRequest],
+    keys_ok: bool,
+    note: str,
+) -> str:
     lines = ["\033[H\033[2J\033[3J", "== topics " + "=" * 50]
     lines += [f"{m.topic}: {m.get_hz():.2f} Hz" for m in monitors]
+    lines += mocap.lines()
     lines.append("== requests " + "=" * 48)
     if not requests:
         lines.append("(none)")
@@ -161,7 +205,9 @@ def main() -> None:
         HzMonitor("rt/lowcmd", LowCmd_),
         HzMonitor("rt/odom", Odom),
         HzMonitor("rt/wbclowcmd", WBCLowCmd),
+        HzMonitor("rt/mocap", Mocap),
     ]
+    mocap = MocapPanel()
     board = RequestBoard()
     keys = TerminalKeys()
 
@@ -185,7 +231,7 @@ def main() -> None:
             requests = board.active()
             ids = [f"{r.id}:{r.prompt}" for r in requests]
             if now >= next_draw or ids != shown:
-                sys.stdout.write(render(monitors, requests, keys.available, note))
+                sys.stdout.write(render(monitors, mocap, requests, keys.available, note))
                 sys.stdout.flush()
                 shown = ids
                 next_draw = now + config.interval

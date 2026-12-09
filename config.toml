@@ -69,3 +69,11 @@ color_correction = true # lock camera WB + match dataset colors (calibration/cam
 
 [vr]
 hz = 50.0 # Target
+
+[natnet]
+server_ip = "127.0.0.1"   # Motive PC
+local_ip = "127.0.0.1"    # this PC, on the Motive network
+# Motive rigid body names -> rt/mocap fields
+base_link = "base_link"
+left_target = "left_target"
+right_target = "right_target"
