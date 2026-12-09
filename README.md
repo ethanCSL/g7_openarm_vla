@@ -14,9 +14,67 @@ uv sync --all-packages
 # If unitree_sdk2py install failed, To setup cyclonedds as unitree_sdk2py README.md (https://github.com/unitreerobotics/unitree_sdk2_python)
 # CYCLONEDDS_HOME=~/cyclonedds/install uv sync --all-packages
 
-uv run scripts/run_sim.py
+uv run scripts/sim.py
 ```
 
+
+## Robot DDS configuration
+
+Edit [config.py](modules/g7_openarm_config/src/g7_openarm_config/config.py) to set
+`DEFAULT_DOMAIN_ID`, `DEFAULT_INTERFACE`, or the topic names in `Topics`.
+The defaults are domain `0` and interface `lo` for a single computer. The
+robot and controller must use the same domain and topic names. Restart both
+launchers after changing these settings.
+
+A deployment can override either default using `[dds]` in `config.toml`.
+For the interface, `G7_DDS_INTERFACE` takes precedence over TOML and Python,
+so each computer can select its own Ethernet card. OptiTrack's external ROS
+domain is configured separately under `[optitrack]`.
+
+## Operator console
+
+Start `uv run scripts/sim.py` for MuJoCo or `uv run scripts/real.py` for the
+robot. The controller holds the measured startup pose. At the `g7>` prompt:
+
+```text
+status
+home
+status
+wbc start
+status
+hold
+source vr
+status
+wbc start
+quit
+```
+
+`home` moves the enabled arms to `general.initial_pos` and opens the grippers
+to `general.initial_gripper`. Wait for `status` to report `HOLD` with
+`default pose reached` to finish homing. `hold` (also `wbc stop`) can interrupt
+homing or tracking. `wbc start` follows the selected source's end-effector
+targets and reports `WAITING` until fresh commands reach lowlevel.
+
+`help` lists available sources. `source mujoco` uses the draggable targets;
+`source vr` waits for the Quest; `source hommi` loads the model and cameras
+(or the simulation inputs). Every source change enters hold. Check `status`
+for readiness or the cause of a loading failure, then use `wbc start`.
+HoMMI requires both arms and a local hardware interface for real deployment.
+VR and HoMMI launchers preselect their respective sources. In base-only mode
+choose `vr` or `keyboard`. During keyboard tracking, `drive w`, `s`, `a`, `d`,
+`q`, or `e` (each prefixed with `drive`) sends one 0.6-second pulse.
+
+If WBC stops sending commands for `[lowlevel].wbclowcmd_timeout` (default
+50 ms), lowlevel requests zero base speed, decelerates the arms and retains the
+last head and gripper position targets. `status` reports the stop reason.
+Use `wbc start` to resume. Loss of lowstate still suspends motor commands so
+the robot's hardware watchdog takes over. Each console run prints its log
+directory at startup.
+
+Pass `--auto` to a control launcher to use its previous startup and input
+behavior, including the HoMMI monitor prompts or continuous keyboard drive.
+The WBC timeout applies in automatic mode too; fresh commands resume tracking.
+The standalone hardware and view-only launchers keep their existing interfaces.
 
 ## Real robot on two computers
 
@@ -53,8 +111,8 @@ computer, as before.
    replace that connection. Check with `ping` in both directions.
 3. **Firewall.** If `systemctl is-active ufw` prints `active`, allow the wired
    NIC on that computer: `sudo ufw allow in on "$NIC"`.
-4. **Matching config.** `general.control_mode`, `general.head_enabled` and
-   `dds.domain_id` in `config.toml` must be the same on both computers; the
+4. **Matching config.** The effective robot DDS domain and the `config.toml`
+   values for `general.control_mode` and `general.head_enabled` must match on both computers; the
    controllers refuse to start when the hardware drives other joint groups.
    Pick a `domain_id` that no other robot or ROS 2 machine on the network uses.
 
@@ -78,8 +136,8 @@ computer, as before.
    commands, so you can check the state safely.
 
    ```bash
-   NIC=eno1  # the controller computer's wired NIC, from `ip -br addr`
-   G7_DDS_INTERFACE=$NIC uv run scripts/viewer.py --remote-hardware
+   NIC=enx7cc2c65314b0  # the controller computer's wired NIC, from `ip -br addr`
+   G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/viewer.py --remote-hardware
    ```
 
    It prints `waiting for the hardware (rt/lowstate) ...` until Thor answers, then
@@ -91,10 +149,11 @@ computer, as before.
    `control_base.py`.
 
    ```bash
-   G7_DDS_INTERFACE=$NIC uv run scripts/real_vr.py --remote-hardware
+   G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/real_vr.py --remote-hardware
    ```
 
-   Thor prints `rt/lowcmd waiting -> active`, and its 5 s line shows
+   Lowlevel sends hold commands at startup. Enter `status` to check source readiness
+   and `wbc start` when ready to track. Thor prints `rt/lowcmd waiting -> active`, and its 5 s line shows
    `rate` near 100 Hz.
 
 4. **Stop the controller first, then Thor.** When the controller stops or the
@@ -149,7 +208,7 @@ ros2 launch mocap_optitrack_driver optitrack2.launch.py
 
 # controller computer, terminal 2: something that moves the arms
 NIC=enx7cc2c65314b0  # the controller computer's wired NIC, from `ip -br addr`
-G7_DDS_INTERFACE=$NIC uv run scripts/real_vr.py --remote-hardware
+G7_DDS_INTERFACE=$NIC uv run scripts/real.py --remote-hardware
 
 # controller computer, terminal 3
 NIC=enx7cc2c65314b0

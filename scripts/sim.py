@@ -110,12 +110,19 @@ def stop_processes(
 
 
 def main() -> None:
-    if general_config.control_mode is ControlMode.BASE_ONLY:
+    from g7_openarm_utils.process import parse_launch_args
+
+    args = parse_launch_args("Run sim controller", controller=True, remote=False)
+    if ControlMode.parse(general_config.control_mode) is ControlMode.BASE_ONLY:
         raise RuntimeError(
             "control_mode='base-only' requires a VR script; "
             "use scripts/sim_vr.py or scripts/real_vr.py"
         )
 
+    if not args.auto:
+        from operator_console import run_console
+
+        return run_console(sim=True, source="mujoco")
     ctx = mp.get_context("spawn")
 
     processes = [

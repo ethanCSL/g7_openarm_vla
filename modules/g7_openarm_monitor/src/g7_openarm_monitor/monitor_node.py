@@ -10,6 +10,7 @@ from typing import Any
 
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import IMUState_, LowCmd_, LowState_
 
+from g7_openarm_config.config import Topics
 from g7_openarm_idl import Odom, Target, UIRequest, UIResponse, WBCLowCmd
 from g7_openarm_utils import ChannelFactoryInitialize, build_pub, build_sub
 
@@ -59,8 +60,8 @@ class RequestBoard:
         # id -> (first_seen, last_seen, request)
         self._requests: dict[str, tuple[float, float, UIRequest]] = {}
         self._answered: set[str] = set()
-        self._pub = build_pub("rt/ui/response", UIResponse)
-        self._sub = build_sub("rt/ui/request", UIRequest, self._on_request)
+        self._pub = build_pub(Topics.ui_response, UIResponse)
+        self._sub = build_sub(Topics.ui_request, UIRequest, self._on_request)
 
     def _on_request(self, msg: UIRequest) -> None:
         now = time.monotonic()
@@ -155,12 +156,12 @@ def main() -> None:
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
 
     monitors = [
-        HzMonitor("rt/target", Target),
-        HzMonitor("rt/imustate", IMUState_),
-        HzMonitor("rt/lowstate", LowState_),
-        HzMonitor("rt/lowcmd", LowCmd_),
-        HzMonitor("rt/odom", Odom),
-        HzMonitor("rt/wbclowcmd", WBCLowCmd),
+        HzMonitor(Topics.target, Target),
+        HzMonitor(Topics.imustate, IMUState_),
+        HzMonitor(Topics.lowstate, LowState_),
+        HzMonitor(Topics.lowcmd, LowCmd_),
+        HzMonitor(Topics.odom, Odom),
+        HzMonitor(Topics.wbclowcmd, WBCLowCmd),
     ]
     board = RequestBoard()
     keys = TerminalKeys()

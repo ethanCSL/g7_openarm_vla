@@ -19,6 +19,7 @@ class LowLevelConfig(BaseConfig):
     # Seconds without a new rt/lowstate before the lowlevel stops sending rt/lowcmd.
     lowstate_timeout: float
     dds: DDSConfig
+    wbclowcmd_timeout: float = 0.05
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.hz) or self.hz <= 0.0:
@@ -30,6 +31,9 @@ class LowLevelConfig(BaseConfig):
             raise ValueError(
                 f"lowlevel.lowstate_timeout must be positive, got {self.lowstate_timeout}"
             )
+
+        if not math.isfinite(self.wbclowcmd_timeout) or self.wbclowcmd_timeout <= 0:
+            raise ValueError("lowlevel.wbclowcmd_timeout must be positive and finite")
 
         for name, raw, values in (
             (
@@ -110,6 +114,7 @@ class LowLevelConfig(BaseConfig):
                 for i in range(7)
             },
             lowstate_timeout=float(section["lowstate_timeout"]),
+            wbclowcmd_timeout=float(section.get("wbclowcmd_timeout", 0.05)),
             dds=DDSConfig.from_mapping(data),
         )
 

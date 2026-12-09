@@ -134,6 +134,9 @@ def ensure_sudo() -> None:
 
 
 def main() -> None:
+    from g7_openarm_utils.process import parse_launch_args
+
+    args = parse_launch_args("Run real_hommi controller", controller=True, remote=False)
     if general_config.control_mode == 'base-only':
         raise RuntimeError(
             "control_mode='base-only' requires a VR script; "
@@ -141,6 +144,10 @@ def main() -> None:
         )
 
     ensure_sudo()
+    if not args.auto:
+        from operator_console import run_console
+
+        return run_console(sim=False, source="hommi")
     ctx = mp.get_context("spawn")
 
     processes = [

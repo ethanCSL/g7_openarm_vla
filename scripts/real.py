@@ -129,7 +129,7 @@ def ensure_sudo() -> None:
 
 
 def main() -> None:
-    args = parse_launch_args("Run the real robot with the WBC.")
+    args = parse_launch_args("Run the real robot with the WBC.", controller=True)
     if general_config.control_mode == 'base-only':
         raise RuntimeError(
             "control_mode='base-only' requires a VR script; "
@@ -140,6 +140,10 @@ def main() -> None:
         prepare_remote_hardware()
     else:
         ensure_sudo()
+    if not args.auto:
+        from operator_console import run_console
+
+        return run_console(sim=False, source="mujoco", remote=args.remote_hardware)
     ctx = mp.get_context("spawn")
 
     processes = [

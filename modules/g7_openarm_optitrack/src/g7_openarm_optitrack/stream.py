@@ -23,6 +23,7 @@ from cyclonedds.topic import Topic
 from unitree_sdk2py.idl.default import HGLowState_
 from unitree_sdk2py.idl.geometry_msgs.msg.dds_ import PoseStamped_
 
+from g7_openarm_config.config import Topics
 from g7_openarm_utils import ChannelFactoryInitialize, build_sub
 from g7_openarm_utils.layout import low_idx
 
@@ -128,7 +129,7 @@ class LiveStreams:
         self._rates: dict[str, float] = {}
 
         ChannelFactoryInitialize(cfg.dds.domain_id, cfg.dds.interface)
-        self._lowstate_sub = build_sub("rt/lowstate", HGLowState_, self._on_lowstate)
+        self._lowstate_sub = build_sub(Topics.lowstate, HGLowState_, self._on_lowstate)
 
         if cfg.domain_id == cfg.dds.domain_id:
             self._domain = None  # share the robot's domain (and its network interface)
@@ -189,7 +190,7 @@ class LiveStreams:
         return handle
 
     def _all_series(self) -> dict[str, _Series]:
-        named = {"rt/lowstate": next(iter(self._joints.values()))}
+        named = {Topics.lowstate: next(iter(self._joints.values()))}
         named.update({self.cfg.body(role): self._mocap[role] for role in self.roles})
         return named
 

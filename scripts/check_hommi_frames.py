@@ -27,6 +27,7 @@ import time
 import numpy as np
 from unitree_sdk2py.idl.default import HGLowState_
 
+from g7_openarm_config.config import Topics
 from g7_openarm_hommi.config import config
 from g7_openarm_hommi.geometry import quaternion_wxyz_to_matrix
 from g7_openarm_hommi.gripper import GripperWidthRange
@@ -68,8 +69,8 @@ def main() -> None:
         return handler
 
     _subs = (
-        build_sub("rt/lowstate", HGLowState_, keep("lowstate")),
-        build_sub("rt/odom", Odom, keep("odom")),
+        build_sub(Topics.lowstate, HGLowState_, keep("lowstate")),
+        build_sub(Topics.odom, Odom, keep("odom")),
     )
     unit = GripperWidthRange(0.0, 1.0)
     projector = RobotStateProjector({"left": unit, "right": unit}, head_extrinsic(config))

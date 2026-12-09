@@ -3,11 +3,12 @@ debugging = true
 head_enabled = false
 control_mode = "arm-only" # wbc, arm-only, base-only, left/right-arm, left/right-arm-only
 initial_pos = [-0.301, 0.0, 0.0, -2.268, 0.0, 0.0, -0.931] # TCP ~0.31 m ahead, 0.75 m high, pitched 30 deg down (J4 keeps 10 deg margin)
-initial_gripper = 1.0 # normalized openness: 0.010=closed, 1.0=open
+initial_gripper = 0.0 # normalized openness: 0.010=closed, 1.0=open
 
 [dds]
-domain_id = 0
-interface = "lo"
+# Optional deployment overrides for g7_openarm_config/config.py.
+# domain_id = 0
+# interface = "lo"
 
 [hardware]
 hz = 100.0
@@ -45,6 +46,7 @@ right_body = "openarm_right"  # on the right end effector
 hz = 100.0
 natural_frequency = [ 3.5, 3.5, 3.0, 3.0, 6.0, 6.0, 6.0 ] # Hz
 damping_ratio = [ 0.8, 0.8, 0.8, 0.8, 0.9, 0.9, 0.9 ]
+wbclowcmd_timeout = 0.05 # seconds before stale WBC velocity requests are stopped
 lowstate_timeout = 0.05 # s without a new rt/lowstate before the lowlevel stops sending rt/lowcmd
 
 [state_estimator]

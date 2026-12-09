@@ -109,6 +109,13 @@ def stop_processes(
 
 
 def main() -> None:
+    from g7_openarm_utils.process import parse_launch_args
+
+    args = parse_launch_args("Run sim_vr controller", controller=True, remote=False)
+    if not args.auto:
+        from operator_console import run_console
+
+        return run_console(sim=True, source="vr")
     ctx = mp.get_context("spawn")
 
     processes = [

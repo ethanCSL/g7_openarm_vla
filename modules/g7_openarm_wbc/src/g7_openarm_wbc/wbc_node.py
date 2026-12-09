@@ -1,6 +1,7 @@
 import numpy as np
 import time
 
+from g7_openarm_config.config import Topics
 from g7_openarm_config import general_config
 from g7_openarm_idl import (
     Target,
@@ -9,6 +10,7 @@ from g7_openarm_idl import (
     WBCLowCmd,
     WBCLowCmd_default,
 )
+from g7_openarm_idl.wbclowcmd import TrackingCommand
 from g7_openarm_utils import (
     ChannelFactoryInitialize,
     build_pub,
@@ -41,7 +43,9 @@ def vr_joy_to_body_command(joy: VRJoy):
 
 
 class WBCNode:
-    def __init__(self, is_vr=False, log_tracking=False):
+    def __init__(self, is_vr=False, log_tracking=False, *, target_topic=Topics.target, joy_topic=Topics.vrjoy,
+                 command_topic=Topics.wbclowcmd, generation=0):
+        self.generation = generation
         self.is_vr = is_vr
         self.solver = G7OpenArmLQR()
         self.tracking_log = TrackingLogger() if log_tracking else None
@@ -59,11 +63,11 @@ class WBCNode:
         self.odom: Odom | None = None
         self.vrjoy: tuple[VRJoy, float] | None = None
 
-        self.target_sub  = build_sub("rt/target", Target, self.target_handler)
-        self.lowstate_sub  = build_sub("rt/lowstate", HGLowState_, self.lowstate_handler)
-        self.odom_sub      = build_sub("rt/odom", Odom, self.odom_handler)
-        self.vrjoy_sub     = build_sub("rt/vrjoy", VRJoy, self.vrjoy_handler, self.is_vr)
-        self.wbclowcmd_pub = build_pub("rt/wbclowcmd", WBCLowCmd)
+        self.target_sub  = build_sub(target_topic, Target, self.target_handler)
+        self.lowstate_sub  = build_sub(Topics.lowstate, HGLowState_, self.lowstate_handler)
+        self.odom_sub      = build_sub(Topics.odom, Odom, self.odom_handler)
+        self.vrjoy_sub     = build_sub(joy_topic, VRJoy, self.vrjoy_handler, self.is_vr)
+        self.wbclowcmd_pub = build_pub(command_topic, TrackingCommand if generation else WBCLowCmd)
 
         self.wbclowcmd_thread = build_thread(config.hz, self.control_loop)
 
@@ -109,12 +113,14 @@ class WBCNode:
         cmd.left_gripper = gripper_openness(self.target.left_gripper)
         cmd.right_gripper = gripper_openness(self.target.right_gripper)
 
-        self.wbclowcmd_pub.Write(cmd)
+        self.wbclowcmd_pub.Write(TrackingCommand(self.generation, cmd) if self.generation else cmd)
 
 
-def main(is_vr=False, log_tracking=False):
+def main(is_vr=False, log_tracking=False, *, target_topic=Topics.target, joy_topic=Topics.vrjoy,
+                 command_topic=Topics.wbclowcmd, generation=0):
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
-    node = WBCNode(is_vr, log_tracking)
+    node = WBCNode(is_vr, log_tracking, target_topic=target_topic, joy_topic=joy_topic,
+                   command_topic=command_topic, generation=generation)
     while True:
         time.sleep(1.0)
 

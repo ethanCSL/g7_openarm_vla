@@ -1,5 +1,6 @@
 import time
 
+from g7_openarm_config.config import Topics
 from g7_openarm_utils import ChannelFactoryInitialize, build_pub, build_sub
 from unitree_sdk2py.idl.default import HGIMUState_, HGLowState_
 from unitree_sdk2py.utils.hz_sample import RecurrentThread
@@ -39,9 +40,9 @@ class OdomNode:
         self.static_odom.angular_vdot.y = 0.0
         self.static_odom.angular_vdot.z = 0.0
         
-        self.imustate_sub = build_sub("rt/imustate", HGIMUState_, self.imustate_handler)
-        self.lowstate_sub = build_sub("rt/lowstate", HGLowState_, self.lowstate_handler)
-        self.odom_pub = build_pub("rt/odom", Odom)
+        self.imustate_sub = build_sub(Topics.imustate, HGIMUState_, self.imustate_handler)
+        self.lowstate_sub = build_sub(Topics.lowstate, HGLowState_, self.lowstate_handler)
+        self.odom_pub = build_pub(Topics.odom, Odom)
         
         assert self.odom_pub is not None
 

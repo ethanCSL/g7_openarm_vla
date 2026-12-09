@@ -10,6 +10,7 @@ from typing import Literal
 
 from unitree_sdk2py.idl.default import HGLowState_
 
+from g7_openarm_config.config import Topics
 from g7_openarm_config import general_config
 from g7_openarm_idl import Odom, Target, Target_default, array_to_point, array_to_pose
 from g7_openarm_utils import ChannelFactoryInitialize, build_pub, build_sub
@@ -24,7 +25,7 @@ from .observation import (
     ObservationHistory,
     ObservationSample,
 )
-from .operator import OperatorControl, OperatorState
+from .operator import ConsoleOperator, OperatorControl, OperatorState
 from .policy import HommiPolicyRunner
 from .replay import DatasetReplay, ReplayOptions
 from .state import (
@@ -100,7 +101,10 @@ def _make_cameras(kind: CameraKind, gpu_turns: GpuTurns | None) -> dict[str, Cam
 
 
 class HommiNode:
-    def __init__(self, *, camera_kind: CameraKind, replay: ReplayOptions | None = None) -> None:
+    def __init__(
+        self, *, camera_kind: CameraKind, replay: ReplayOptions | None = None,
+        target_topic=Topics.target, run_number=None, ready=None,
+    ) -> None:
         _validate_control_mode()
 
         self._stop = threading.Event()
@@ -160,13 +164,15 @@ class HommiNode:
             else RobotStateProjector(self._policy.gripper_ranges, head_extrinsic(config))
         )
 
-        self._publisher = build_pub("rt/target", Target)
-        self._lowstate_sub = build_sub("rt/lowstate", HGLowState_, self._lowstate_handler)
-        self._odom_sub = build_sub("rt/odom", Odom, self._odom_handler)
+        self._publisher = build_pub(target_topic, Target)
+        self._lowstate_sub = build_sub(Topics.lowstate, HGLowState_, self._lowstate_handler)
+        self._odom_sub = build_sub(Topics.odom, Odom, self._odom_handler)
 
-        # Nothing is published on rt/target until the operator presses Enter in
-        # the monitor (the lowlevel/WBC keep the arms at initial_pos meanwhile).
-        self._operator = OperatorControl(self._on_operator_change)
+        # Both operator interfaces gate the first target on an explicit start.
+        self._console = run_number is not None
+        self._trajectory_generation = 0
+        self._operator = (ConsoleOperator(run_number) if self._console
+                          else OperatorControl(self._on_operator_change))
 
         self._threads = tuple(
             threading.Thread(
@@ -181,6 +187,9 @@ class HommiNode:
         for thread in self._threads:
             thread.start()
 
+        if ready is not None:
+            ready.set()
+
         print(
             "HoMMI ego3d ready: "
             f"model={self._policy.model_path}, device={self._policy.device}, "
@@ -191,7 +200,7 @@ class HommiNode:
             f"trajectory_speed={config.trajectory_speed:g}x, "
             f"gpu_turns={self._gpu_turns is not None}, "
             f"cameras={f'dataset ({replay.mode} replay)' if replay else camera_kind}; "
-            "waiting for Enter in the monitor",
+            + ("waiting for wbc start" if self._console else "waiting for Enter in the monitor"),
             flush=True,
         )
 
@@ -310,6 +319,9 @@ class HommiNode:
         with self._control_lock:
             if self._operator.state is not OperatorState.RUNNING:
                 return
+            if self._console and self._trajectory_generation != self._operator.generation:
+                self._begin_console_chunk(self._operator.generation, robot, now)
+                self._replay_anchored = False
             ranges = self._policy.gripper_ranges
             if not self._replay_anchored:
                 replay.anchor(robot.left_tcp)
@@ -334,6 +346,12 @@ class HommiNode:
             0, execute_at=self._replay_ramp_until, gripper_ranges=self._policy.gripper_ranges
         )
         self._trajectory.replace([first], now=now, latency_compensation=True)
+
+    def _begin_console_chunk(self, generation, robot, now):
+        self._trajectory.hold(
+            snapshot_target(robot, gripper_ranges=self._policy.gripper_ranges), now=now
+        )
+        self._trajectory_generation = generation
 
     def _gpu_turn(self) -> AbstractContextManager[None]:
         if self._gpu_turns is None:
@@ -397,6 +415,8 @@ class HommiNode:
                 ):
                     continue  # paused (or resumed) while inferring: drop the stale chunk
                 now = time.monotonic()
+                if self._console and self._trajectory_generation != generation:
+                    self._begin_console_chunk(generation, samples[-1].robot, now)
                 expired = self._trajectory.replace(
                     points, now=now, latency_compensation=config.latency_compensation
                 )
@@ -422,7 +442,8 @@ class HommiNode:
         next_tick = time.monotonic()
         while not self._stop.is_set():
             target = None
-            if self._operator.state is not OperatorState.WAITING:
+            if (self._operator.state is not OperatorState.WAITING
+                    and (not self._console or self._trajectory_generation == self._operator.generation)):
                 target = self._trajectory.sample(now=time.monotonic())
             if target is not None:
                 self._publisher.Write(self._to_target(target))
@@ -466,9 +487,11 @@ class HommiNode:
             camera.close()
 
 
-def run(camera_kind: CameraKind, replay: ReplayOptions | None = None) -> None:
+def run(camera_kind: CameraKind, replay: ReplayOptions | None = None,
+                 *, target_topic=Topics.target, run_number=None, ready=None) -> None:
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
-    node = HommiNode(camera_kind=camera_kind, replay=replay)
+    node = HommiNode(camera_kind=camera_kind, replay=replay, target_topic=target_topic,
+                     run_number=run_number, ready=ready)
 
     stop_requested = threading.Event()
 
@@ -496,10 +519,12 @@ def run(camera_kind: CameraKind, replay: ReplayOptions | None = None) -> None:
         node.close()
 
 
-def main(camera_kind: CameraKind | None = None, replay: ReplayOptions | None = None) -> None:
+def main(camera_kind: CameraKind | None = None, replay: ReplayOptions | None = None,
+                 *, target_topic=Topics.target, run_number=None, ready=None) -> None:
     # Standalone CLI defaults to the real cameras. Simulation launchers pass the
     # explicit black-camera mode, or ``replay`` to use a recorded dataset as cameras.
-    run("realsense" if camera_kind is None else camera_kind, replay)
+    run("realsense" if camera_kind is None else camera_kind, replay, target_topic=target_topic,
+        run_number=run_number, ready=ready)
 
 
 if __name__ == "__main__":

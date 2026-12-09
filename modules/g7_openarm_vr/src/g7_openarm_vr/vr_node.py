@@ -7,6 +7,7 @@ import numpy.typing as npt
 from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher
 from unitree_sdk2py.utils.hz_sample import RecurrentThread
 
+from g7_openarm_config.config import Topics
 from g7_openarm_idl import Target, VRJoy, array_to_pose, pose_to_array
 from g7_openarm_mujoco.mujoco_node import load_hand_default_pose
 
@@ -17,11 +18,11 @@ from .udp_response import VRUDPResponse, trigger_to_gripper_openness
 
 
 class VRNode:
-    def __init__(self) -> None:
-        self.target_publisher = ChannelPublisher("rt/target", Target)
+    def __init__(self, target_topic=Topics.target, joy_topic=Topics.vrjoy) -> None:
+        self.target_publisher = ChannelPublisher(target_topic, Target)
         self.target_publisher.Init()
 
-        self.vrjoy_publisher = ChannelPublisher("rt/vrjoy", VRJoy)
+        self.vrjoy_publisher = ChannelPublisher(joy_topic, VRJoy)
         self.vrjoy_publisher.Init()
         self.last_joy_message: VRUDPResponse | None = None
 
@@ -107,9 +108,11 @@ class VRNode:
         )
 
 
-def main() -> None:
+def main(target_topic=Topics.target, joy_topic=Topics.vrjoy, ready=None) -> None:
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
-    _ = VRNode()
+    _ = VRNode(target_topic, joy_topic)
+    if ready is not None:
+        ready.set()
     while True:
         time.sleep(1.0)
 

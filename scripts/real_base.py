@@ -8,6 +8,7 @@ from datetime import datetime
 from multiprocessing.context import SpawnProcess
 from pathlib import Path
 
+from g7_openarm_config.config import Topics
 from g7_openarm_config import general_config
 from g7_openarm_utils.layout import ControlMode
 from g7_openarm_utils.process import parse_launch_args, prepare_remote_hardware
@@ -81,7 +82,7 @@ def run_wbc() -> None:
     run_silently(lambda: main(is_vr=True), "wbc")
 
 
-def run_vr_joy() -> None:
+def run_vr_joy(target_topic=Topics.target, joy_topic=Topics.vrjoy, ready=None) -> None:
     """Forward only the Quest joysticks; the arm targets stay at the default pose.
 
     WBC waits for rt/target before it runs, so a fixed default target is
@@ -100,9 +101,9 @@ def run_vr_joy() -> None:
 
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
 
-    target_pub = ChannelPublisher("rt/target", Target)
+    target_pub = ChannelPublisher(target_topic, Target)
     target_pub.Init()
-    vrjoy_pub = ChannelPublisher("rt/vrjoy", VRJoy)
+    vrjoy_pub = ChannelPublisher(joy_topic, VRJoy)
     vrjoy_pub.Init()
 
     default_pose = load_hand_default_pose()
@@ -119,6 +120,8 @@ def run_vr_joy() -> None:
     while receiver.latest() is None:
         print("waiting for first VR message...")
         time.sleep(1.0)
+    if ready is not None:
+        ready.set()
     print("VR joystick connected.")
 
     last_message = None
@@ -197,7 +200,7 @@ def ensure_sudo() -> None:
 
 
 def main() -> None:
-    args = parse_launch_args("Drive the real base with the Quest joysticks.")
+    args = parse_launch_args("Drive the real base with the Quest joysticks.", controller=True)
     if ControlMode.parse(general_config.control_mode) is not ControlMode.BASE_ONLY:
         raise SystemExit(
             "scripts/real_base.py only runs with general.control_mode = 'base-only' "
@@ -219,6 +222,10 @@ def main() -> None:
             ) from exc
 
         ensure_sudo()
+    if not args.auto:
+        from operator_console import run_console
+
+        return run_console(sim=False, source="vr", remote=args.remote_hardware)
     ctx = mp.get_context("spawn")
 
     processes = [
