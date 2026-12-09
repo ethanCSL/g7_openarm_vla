@@ -11,6 +11,7 @@ members = [
     "g7-openarm-lowlevel",
     "g7-openarm-monitor",
     "g7-openarm-mujoco",
+    "g7-openarm-natnet",
     "g7-openarm-pinnzoo",
     "g7-openarm-state-estimator",
     "g7-openarm-utils",
@@ -513,6 +514,25 @@ requires-dist = [
     { name = "g7-openarm-idl", editable = "modules/g7_openarm_idl" },
     { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
     { name = "mujoco", specifier = ">=3.10.0" },
+    { name = "unitree-sdk2py", editable = "third_party/unitree_sdk2_python" },
+]
+
+[[package]]
+name = "g7-openarm-natnet"
+version = "0.1.0"
+source = { editable = "modules/g7_openarm_natnet" }
+dependencies = [
+    { name = "g7-openarm-config" },
+    { name = "g7-openarm-idl" },
+    { name = "g7-openarm-utils" },
+    { name = "unitree-sdk2py" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "g7-openarm-config", editable = "modules/g7_openarm_config" },
+    { name = "g7-openarm-idl", editable = "modules/g7_openarm_idl" },
+    { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
     { name = "unitree-sdk2py", editable = "third_party/unitree_sdk2_python" },
 ]
 
