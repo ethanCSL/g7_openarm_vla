@@ -138,7 +138,7 @@ def ensure_sudo() -> None:
 
 
 def main() -> None:
-    args = parse_launch_args("Run the real robot with the Quest VR teleoperation.")
+    args = parse_launch_args("Run the real robot with the Quest VR teleoperation.", controller=True)
     if args.remote_hardware:
         prepare_remote_hardware()
     elif BASE_ENABLED:
@@ -154,6 +154,10 @@ def main() -> None:
 
     if not args.remote_hardware:
         ensure_sudo()
+    if not args.auto:
+        from operator_console import run_console
+
+        return run_console(sim=False, source="vr", remote=args.remote_hardware)
     ctx = mp.get_context("spawn")
 
     processes = [

@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Callable
 from enum import Enum
 
+from g7_openarm_config.config import Topics
 from g7_openarm_idl import UIRequest, UIResponse
 from g7_openarm_utils import build_pub, build_sub
 
@@ -44,8 +45,8 @@ class OperatorControl:
         self._state = OperatorState.WAITING
         self._on_change = on_change
         self._stop = threading.Event()
-        self._pub = build_pub("rt/ui/request", UIRequest)
-        self._sub = build_sub("rt/ui/response", UIResponse, self._on_response)
+        self._pub = build_pub(Topics.ui_request, UIRequest)
+        self._sub = build_sub(Topics.ui_response, UIResponse, self._on_response)
         self._thread = threading.Thread(
             target=self._publish_loop, name="hommi-operator", daemon=True
         )
@@ -88,3 +89,21 @@ class OperatorControl:
     def close(self) -> None:
         self._stop.set()
         self._thread.join(timeout=1.0)
+
+
+class ConsoleOperator:
+    """The launcher increments the run number on each start, and writes zero on hold."""
+
+    def __init__(self, run_number):
+        self._run_number = run_number
+
+    @property
+    def generation(self) -> int:
+        return self._run_number.value
+
+    @property
+    def state(self) -> OperatorState:
+        return OperatorState.RUNNING if self.generation else OperatorState.WAITING
+
+    def close(self) -> None:
+        pass

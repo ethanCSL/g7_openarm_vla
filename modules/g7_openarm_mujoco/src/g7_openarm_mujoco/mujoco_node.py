@@ -9,6 +9,7 @@ import numpy as np
 
 from contextlib import contextmanager
 from g7_openarm_config import general_config
+from g7_openarm_config.config import Topics
 from g7_openarm_idl import (
     Target,
     Odom,
@@ -125,6 +126,9 @@ class MujocoNode:
         is_vr: bool,
         is_hommi: bool,
         fixed: bool,
+        target_topic: str = Topics.target,
+        display_source=None,
+        operator_prefix=None,
     ) -> None:
         self.is_sim   = is_sim
         self.is_vr    = is_vr
@@ -164,14 +168,26 @@ class MujocoNode:
 
         # VR and HoMMI publish rt/target themselves; MuJoCo then only displays it.
         external_target = self.is_vr or self.is_hommi
-        self.target_pub  = build_pub("rt/target", Target, not external_target)
-        self.target_sub  = build_sub("rt/target", Target, self.target_handler, external_target)
-        self.imustate_pub  = build_pub("rt/imustate", HGIMUState_, self.is_sim)
-        self.lowstate_pub  = build_pub("rt/lowstate", HGLowState_, self.is_sim)
-        self.lowstate_sub  = build_sub("rt/lowstate", HGLowState_, self.lowstate_handler, not self.is_sim)
-        self.lowcmd_sub    = build_sub("rt/lowcmd", HGLowCmd_, self.lowcmd_handler, self.is_sim)
-        self.odom_sub      = build_sub("rt/odom", Odom, self.odom_handler, not self.is_sim)
-        self.wbclowcmd_sub = build_sub("rt/wbclowcmd", WBCLowCmd, self.wbclowcmd_handler)
+        self.target_pub  = build_pub(target_topic, Target, not external_target)
+        self.target_sub  = build_sub(target_topic, Target, self.target_handler, external_target)
+        self.display_source = display_source
+        self.last_display_source = b"mujoco"
+        self.external_targets = {}
+        self.display_subs = []
+        if display_source is not None:
+            if operator_prefix is None:
+                operator_prefix = target_topic.rsplit("/", 1)[0]
+            for source in ("vr", "hommi", "keyboard"):
+                topic = Topics.operator_target(operator_prefix, source)
+                self.display_subs.append(build_sub(
+                    topic, Target, lambda msg, name=source.encode("ascii"): self.external_targets.update({name: msg})
+                ))
+        self.imustate_pub  = build_pub(Topics.imustate, HGIMUState_, self.is_sim)
+        self.lowstate_pub  = build_pub(Topics.lowstate, HGLowState_, self.is_sim)
+        self.lowstate_sub  = build_sub(Topics.lowstate, HGLowState_, self.lowstate_handler, not self.is_sim)
+        self.lowcmd_sub    = build_sub(Topics.lowcmd, HGLowCmd_, self.lowcmd_handler, self.is_sim)
+        self.odom_sub      = build_sub(Topics.odom, Odom, self.odom_handler, not self.is_sim)
+        self.wbclowcmd_sub = build_sub(Topics.wbclowcmd, WBCLowCmd, self.wbclowcmd_handler)
 
         self.lowstate_out: HGLowState_ | None = HGLowState_default() if self.lowstate_pub is not None else None
         if self.lowstate_out is not None:
@@ -206,6 +222,10 @@ class MujocoNode:
             return
 
         with self.viewer.lock():
+            if self.display_source is not None and (
+                self.display_source.value != b"mujoco" or self.last_display_source != b"mujoco"
+            ):
+                return
             left_target = self.data.body("left_target")
             right_target = self.data.body("right_target")
             look_at_point = self.data.body("look_at_point") if general_config.head_enabled else None
@@ -257,6 +277,23 @@ class MujocoNode:
 
     def sim_loop(self):
         with self.viewer.lock():
+            if self.display_source is not None:
+                source = self.display_source.value
+                if source == b"mujoco" and self.last_display_source != source:
+                    # The mocap widgets displayed the preceding source's targets.
+                    # Seed dragging from measured poses when returning to manual input.
+                    for marker, body in ((self.left_target_mocap_id, KinBody.L_TCP),
+                                         (self.right_target_mocap_id, KinBody.R_TCP)):
+                        pose = self.data.body(body)
+                        self.data.mocap_pos[marker] = pose.xpos
+                        self.data.mocap_quat[marker] = pose.xquat
+                    if self.look_at_mocap_id is not None:
+                        head = self.data.body(KinBody.HEAD)
+                        self.data.mocap_pos[self.look_at_mocap_id] = (
+                            head.xpos + 0.5 * head.xmat.reshape(3, 3)[:, 0]
+                        )
+                self.target = self.external_targets.get(source)
+                self.last_display_source = source
             if self.target is not None:
                 left_pose  = pose_to_array(self.target.left_target)
                 right_pose = pose_to_array(self.target.right_target)
@@ -466,11 +503,14 @@ class MujocoNode:
 
         return model, data
 
-def main(is_sim=True, is_vr=False, is_hommi=False, fixed=False):
+def main(is_sim=True, is_vr=False, is_hommi=False, fixed=False, *, target_topic=Topics.target,
+         display_source=None, ready=None, operator_prefix=None):
     atexit.register(force_kill)
     signal.signal(signal.SIGINT, force_kill)
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
-    node = MujocoNode(is_sim, is_vr, is_hommi, fixed)
+    node = MujocoNode(is_sim, is_vr, is_hommi, fixed, target_topic, display_source, operator_prefix)
+    if ready is not None:
+        ready.set()
     while True:
         time.sleep(1)
 

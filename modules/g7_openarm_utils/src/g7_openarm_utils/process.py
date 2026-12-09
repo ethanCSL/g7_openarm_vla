@@ -7,9 +7,13 @@ def force_kill(*args, **kwargs):
     os.kill(os.getpid(), signal.SIGKILL)
 
 
-def parse_launch_args(description: str) -> argparse.Namespace:
+def parse_launch_args(description: str, *, controller=False, remote=True) -> argparse.Namespace:
     """Arguments shared by the scripts that drive the real robot."""
     parser = argparse.ArgumentParser(description=description)
+    if controller:
+        parser.add_argument("--auto", action="store_true", help="use the legacy automatic startup")
+    if not remote:
+        return parser.parse_args()
     parser.add_argument(
         "--remote-hardware",
         action="store_true",

@@ -123,6 +123,7 @@ def stop_processes(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="HoMMI ego3d policy in MuJoCo.")
+    parser.add_argument("--auto", action="store_true", help="use automatic startup")
     parser.add_argument(
         "--dataset",
         type=Path,
@@ -162,12 +163,16 @@ def main() -> None:
         )
         print(f"Dataset replay: {replay.root} (episode {replay.episode}, mode {replay.mode})")
 
-    if general_config.control_mode is ControlMode.BASE_ONLY:
+    if ControlMode.parse(general_config.control_mode) is ControlMode.BASE_ONLY:
         raise RuntimeError(
             "control_mode='base-only' requires a VR script; "
             "use scripts/sim_vr.py or scripts/real_vr.py"
         )
 
+    if not args.auto:
+        from operator_console import run_console
+
+        return run_console(sim=True, source="hommi", replay=replay)
     ctx = mp.get_context("spawn")
 
     processes = [

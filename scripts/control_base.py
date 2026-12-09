@@ -23,6 +23,7 @@ import termios
 import time
 import tty
 
+from g7_openarm_config.config import Topics
 from g7_openarm_config import general_config
 from g7_openarm_utils.layout import ControlMode
 from g7_openarm_utils.process import parse_launch_args, prepare_remote_hardware
@@ -65,9 +66,9 @@ def run_keyboard() -> None:
 
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
 
-    target_pub = ChannelPublisher("rt/target", Target)
+    target_pub = ChannelPublisher(Topics.target, Target)
     target_pub.Init()
-    vrjoy_pub = ChannelPublisher("rt/vrjoy", VRJoy)
+    vrjoy_pub = ChannelPublisher(Topics.vrjoy, VRJoy)
     vrjoy_pub.Init()
 
     default_pose = load_hand_default_pose()
@@ -145,7 +146,7 @@ def run_keyboard() -> None:
 
 
 def main() -> None:
-    args = parse_launch_args("Drive the real base from the keyboard.")
+    args = parse_launch_args("Drive the real base from the keyboard.", controller=True)
     if ControlMode.parse(general_config.control_mode) is not ControlMode.BASE_ONLY:
         raise SystemExit(
             "scripts/control_base.py only runs with general.control_mode = 'base-only' "
@@ -167,6 +168,10 @@ def main() -> None:
             ) from exc
 
         ensure_sudo()
+    if not args.auto:
+        from operator_console import run_console
+
+        return run_console(sim=False, source="keyboard", remote=args.remote_hardware)
     ctx = mp.get_context("spawn")
 
     processes = [

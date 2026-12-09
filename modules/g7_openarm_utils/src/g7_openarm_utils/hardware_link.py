@@ -18,6 +18,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from g7_openarm_config.config import Topics
+
 from .layout import BASE_ENABLED, HEAD_ENABLED, LEFT_ARM_ENABLED, RIGHT_ARM_ENABLED
 
 if TYPE_CHECKING:
@@ -112,7 +114,7 @@ def wait_for_hardware(timeout: float | None = None) -> HGLowState_:
             received.append(msg)
             arrived.set()
 
-    sub = build_sub("rt/lowstate", HGLowState_, handle)
+    sub = build_sub(Topics.lowstate, HGLowState_, handle)
     deadline = None if timeout is None else time.monotonic() + timeout
     try:
         while not arrived.wait(1.0):

@@ -5,12 +5,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from . import config as settings
 from .base import BaseConfig
 
-# config.toml is shared by the robot computer and the controller computer, but each
-# reaches the other through its own network card, so the interface can be set per
-# machine without editing the file.
-INTERFACE_ENV = "G7_DDS_INTERFACE"
+# Backward-compatible import for deployment tools.
+INTERFACE_ENV = settings.INTERFACE_ENV
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,13 +32,13 @@ class DDSConfig(BaseConfig):
         cls,
         data: Mapping[str, Any],
     ) -> DDSConfig:
-        section = data.get("dds")
+        section = data.get("dds", {})
 
         if not isinstance(section, Mapping):
-            raise ValueError("Missing [dds] section")
+            raise ValueError("[dds] must be a table")
 
-        domain_id = section.get("domain_id", 0)
-        interface = os.environ.get(INTERFACE_ENV) or section.get("interface", "lo")
+        domain_id = section.get("domain_id", settings.DEFAULT_DOMAIN_ID)
+        interface = os.environ.get(INTERFACE_ENV) or section.get("interface", settings.DEFAULT_INTERFACE)
 
         if type(domain_id) is not int:
             raise ValueError(f"dds.domain_id must be int, got {domain_id!r}")

@@ -23,6 +23,7 @@ from unitree_sdk2py.idl.default import (
     unitree_hg_msg_dds__LowState_ as HGLowState_default,
 )
 
+from g7_openarm_config.config import Topics
 from g7_openarm_utils.hardware_link import (
     CMD_TICK_SLOT,
     GROUPS_SLOT,
@@ -71,6 +72,7 @@ from .config import config
 from .imu import MAX_GAP as IMU_MAX_GAP
 from .imu import XsensImu, open_checked_imu
 
+GRIPPER_MOTOR_INDEX = 7  # Eighth motor on each arm bus; the ninth drives the head.
 REPORT_INTERVAL = 5.0  # s between link statistics lines
 
 bus_config = {
@@ -174,7 +176,7 @@ def _read_left_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
     open_q  = config.left_gripper_open
 
     gripper_low = lowstate.motor_state[low_idx(Joint.L8)]
-    gripper_dev = dev_list[-1]
+    gripper_dev = dev_list[GRIPPER_MOTOR_INDEX]
 
     gripper_low.q  = motor_to_openness(gripper_dev.get_position(), close_q, open_q)
     gripper_low.dq = gripper_dev.get_velocity() / (open_q - close_q)
@@ -196,7 +198,7 @@ def _read_right_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
     close_q = config.right_gripper_close
 
     gripper_low = lowstate.motor_state[low_idx(Joint.R8)]
-    gripper_dev = dev_list[-1]
+    gripper_dev = dev_list[GRIPPER_MOTOR_INDEX]
 
     gripper_low.q  = motor_to_openness(gripper_dev.get_position(), close_q, open_q)
     gripper_low.dq = gripper_dev.get_velocity() / (open_q - close_q)
@@ -244,7 +246,7 @@ def _write_left_arm(device: dc.DamiaoCAN, lowcmd: HGLowCmd_):
     open_q  = config.left_gripper_open
     close_q = config.left_gripper_close
     gripper_low = lowcmd.motor_cmd[low_idx(Joint.L8)]
-    device.posforce_control_one(7, dc.PosForceParam(
+    device.posforce_control_one(GRIPPER_MOTOR_INDEX, dc.PosForceParam(
         q=openness_to_motor(gripper_low.q, close_q, open_q),
         dq=20.0,
         i=0.5,
@@ -279,7 +281,7 @@ def _write_right_arm(device: dc.DamiaoCAN, lowcmd: HGLowCmd_):
     open_q  = config.right_gripper_open
     close_q = config.right_gripper_close
     gripper_low = lowcmd.motor_cmd[low_idx(Joint.R8)]
-    device.posforce_control_one(7, dc.PosForceParam(
+    device.posforce_control_one(GRIPPER_MOTOR_INDEX, dc.PosForceParam(
         q=openness_to_motor(gripper_low.q, close_q, open_q),
         dq=20.0,
         i=0.5
@@ -355,9 +357,9 @@ class HardwareNode:
         self.window = _LinkWindow()
         self.tick = 0
 
-        self.lowcmd_sub = build_sub("rt/lowcmd", HGLowCmd_, self.lowcmd_handle)
-        self.lowstate_pub = build_pub("rt/lowstate", HGLowState_)
-        self.imustate_pub = build_pub("rt/imustate", HGIMUState_)
+        self.lowcmd_sub = build_sub(Topics.lowcmd, HGLowCmd_, self.lowcmd_handle)
+        self.lowstate_pub = build_pub(Topics.lowstate, HGLowState_)
+        self.imustate_pub = build_pub(Topics.imustate, HGIMUState_)
 
         self.control_thread = build_thread(config.hz, self.control_loop)
 
