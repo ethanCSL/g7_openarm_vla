@@ -4,11 +4,13 @@ import uuid
 
 from typing import Any, Callable
 from unitree_sdk2py.core.channel import (
-    ChannelFactoryInitialize,
     ChannelPublisher,
     ChannelSubscriber,
 )
 from unitree_sdk2py.utils.hz_sample import RecurrentThread
+
+# unitree's, unicast when [dds] peers are set (see dds.py)
+from .dds import ChannelFactoryInitialize
 
 
 def build_pub(
