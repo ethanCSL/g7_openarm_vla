@@ -27,6 +27,10 @@ from .kinematics import TcpKinematics
 STILL_JOINT_DEG = 0.3
 STILL_MARKER_MM = 1.0
 STILL_MARKER_DEG = 0.3
+# static --auto: a joint this far from where the last capture was taken means a new
+# pose; it is captured once the status stayed STILL this long without a break.
+AUTO_MOVE_DEG = 5.0
+AUTO_STILL_S = 1.0
 
 
 def marker_in_base_marker(sample: Sample, arm: str) -> np.ndarray:
@@ -161,6 +165,96 @@ class StaticSession:
         self.cal = cal
         self.cal_error = ""
         self.errors = {arm: tcp_errors(cal, arm, fk[arm], marker[arm]) for arm in self.arms}
+
+
+class AutoCapture:
+    """``static --auto``: capture each new pose once, without a key press.
+
+    A pose is new when any joint is more than ``move_deg`` from where the last
+    capture was taken (at start: from where the arms were). It is captured once
+    ``StaticSession.stillness`` has been STILL for ``still_s`` without a break.
+    The arms that sit still at start are not captured. A manual capture counts
+    as the capture of the current pose; after an undo the current pose is
+    captured again once it is still. Only reads the streams: it never moves the
+    robot, so the arms are moved by someone else (e.g. the console's pose commands).
+    """
+
+    def __init__(
+        self, session: StaticSession, move_deg: float = AUTO_MOVE_DEG, still_s: float = AUTO_STILL_S
+    ) -> None:
+        self.session = session
+        self.move_deg = move_deg
+        self.still_s = still_s
+        self.reference: dict[str, np.ndarray] | None = None
+        self.moved = False
+        self.still_since: float | None = None
+        self.phase = "waiting for data"
+        self.status = "auto: waiting for synchronised data"
+        self._captures = len(session.captures)
+
+    def _largest_change(self, sample: Sample) -> tuple[str, float]:
+        assert self.reference is not None
+        joint, change = "", 0.0
+        for arm in self.session.arms:
+            delta = np.degrees(np.abs(np.asarray(sample.q[arm]) - self.reference[arm]))
+            k = int(np.argmax(delta))
+            if delta[k] > change:
+                joint, change = f"{arm} J{k + 1}", float(delta[k])
+        return joint, change
+
+    def _sync_with_manual_keys(self) -> None:
+        count = len(self.session.captures)
+        if count > self._captures:  # captured by hand: that was this pose
+            self.reference = {a: self.session.captures[-1].q[a].copy() for a in self.session.arms}
+            self.moved = False
+            self.still_since = None
+        elif count < self._captures:  # undone: take the current pose again
+            self.moved = True
+            self.still_since = None
+        self._captures = count
+
+    def poll(self, now: float) -> str | None:
+        """Call regularly; returns the capture message when it captured."""
+        self._sync_with_manual_keys()
+        latest = self.session.latest()
+        if latest is None:
+            return None
+        if self.reference is None:
+            self.reference = {arm: np.asarray(latest.q[arm]).copy() for arm in self.session.arms}
+        if not self.moved:
+            joint, change = self._largest_change(latest)
+            if change <= self.move_deg:
+                self.phase = "waiting for a new pose"
+                self.status = (
+                    f"auto: waiting for a new pose (largest joint change {change:.1f} deg, "
+                    f"needs > {self.move_deg:.0f})"
+                )
+                return None
+            self.moved = True
+            self.status = f"auto: {joint} moved {change:.1f} deg: new pose"
+        still, _ = self.session.stillness()
+        if not still.ok:
+            self.still_since = None
+            self.phase = "new pose, moving"
+            self.status = f"auto: new pose, waiting for {self.still_s:.1f} s STILL"
+            return None
+        if self.still_since is None:
+            self.still_since = now
+        if now - self.still_since < self.still_s:
+            self.phase = "new pose, still"
+            self.status = f"auto: STILL for {now - self.still_since:.1f} of {self.still_s:.1f} s"
+            return None
+        message = self.session.capture()
+        self.still_since = None
+        if len(self.session.captures) > self._captures:
+            self._captures = len(self.session.captures)
+            self.reference = {a: self.session.captures[-1].q[a].copy() for a in self.session.arms}
+            self.moved = False
+            self.phase = "captured"
+            self.status = f"auto: captured pose #{self._captures}, waiting for a new pose"
+        else:
+            self.status = f"auto: {message}"
+        return f"auto: {message}"
 
 
 @dataclass

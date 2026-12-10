@@ -56,14 +56,20 @@ class InitialPoseSequencer:
     duration: float
 
     @classmethod
-    def plan(cls, start: npt.ArrayLike, goal: npt.ArrayLike | None = None) -> InitialPoseSequencer:
+    def plan(
+        cls,
+        start: npt.ArrayLike,
+        goal: npt.ArrayLike | None = None,
+        speed: float = INITIAL_SPEED,
+    ) -> InitialPoseSequencer:
+        """``speed`` [rad/s] is the joint speed of the joint that moves farthest."""
         q0 = np.asarray(start, dtype=np.float64)
         q1 = initial_arm_positions() if goal is None else np.asarray(goal, dtype=np.float64)
         if q0.shape != (14,) or q1.shape != (14,):
             raise ValueError(f"expected 14 arm joints, got {q0.shape} -> {q1.shape}")
         q1 = np.where(ACTIVE_ARM_MASK, q1, q0)
         distance = float(np.max(np.abs(q1 - q0))) if q0.size else 0.0
-        return cls(start=q0, goal=q1, duration=max(MIN_DURATION, distance / INITIAL_SPEED))
+        return cls(start=q0, goal=q1, duration=max(MIN_DURATION, distance / speed))
 
     def path(self, t: float) -> tuple[FloatArray, FloatArray]:
         """Path position and velocity at ``t`` seconds after start."""

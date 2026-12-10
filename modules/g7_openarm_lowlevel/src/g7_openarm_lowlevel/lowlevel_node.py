@@ -23,7 +23,9 @@ from g7_openarm_utils.unitree import (
 
 from .config import config
 from .controller import Controller
-from .initializer import InitialPoseSequencer, TcpReachMonitor
+from .initializer import InitialPoseSequencer, TcpReachMonitor, initial_arm_positions
+from .pose_mode import PoseState, PoseStepper
+from .poses import default_pose_file, load_poses
 
 
 class LowLevelNode:
@@ -41,6 +43,8 @@ class LowLevelNode:
         self.generation = 0
         self.latest_wbc: tuple[int, float, WBCLowCmd] | None = None
         self.hold_cmd = WBCLowCmd_default()
+        # The console's `pose` commands (pose_mode.py); the pose file loads on first use.
+        self.pose_stepper: PoseStepper | None = None
 
         self.lowcmd_pub = build_pub(Topics.lowcmd, HGLowCmd_)
         self.lowstate_sub = build_sub(Topics.lowstate, HGLowState_, self.lowstate_handle)
@@ -108,6 +112,10 @@ class LowLevelNode:
             self.latest_wbc = (msg.generation, time.monotonic(), msg.command)
 
     def _hold(self, reason):
+        if self.mode == "POSE" and self.pose_stepper is not None:
+            self.pose_stepper.stop(reason)
+            reason = self.pose_stepper.message or reason
+            self._print_pose_events()
         self.generation = 0
         self.mode = "HOLD"
         self.reason = reason
@@ -124,24 +132,86 @@ class LowLevelNode:
         elif command == "start":
             if self.mode == "HOME":
                 return "homing in progress; wait for HOLD or interrupt with hold"
+            self._forget_pose()
             self.latest_wbc = None
             self.generation = argument
             self.mode = "WAITING"
             self.unlocked = True
         elif command == "home":
+            self._forget_pose()
             self.generation = 0
             self.mode = "HOME"
             self.sequencer = InitialPoseSequencer.plan(self._arm_q(self.lowstate))
             self.reach_monitor = TcpReachMonitor(self.sequencer.goal)
             self.start_time = now
             self.unlocked = False
+        elif command == "pose":
+            if self.mode == "HOME":
+                return "homing in progress; wait for HOLD or interrupt with hold"
+            return self._start_pose(argument)
         else:
             return "unknown command"
         return ""
 
+    def _forget_pose(self):
+        if self.pose_stepper is not None:
+            self.pose_stepper.moved_elsewhere()
+            self._print_pose_events()
+
+    def _start_pose(self, target):
+        if self.pose_stepper is None:
+            path = default_pose_file()
+            try:
+                poses = load_poses(path)
+            except (OSError, ValueError) as exc:
+                return f"cannot use {path}: {exc}"
+            self.pose_stepper = PoseStepper(poses, initial_arm_positions(), config.pose_max_speed)
+            print(
+                f"lowlevel: {len(poses)} poses from {path}, {config.pose_max_speed} rad/s",
+                flush=True,
+            )
+        if self.mode == "POSE":
+            self._hold("new pose command")
+        error = self.pose_stepper.go(target, self.controller.reference_generator.q_ref)
+        self._print_pose_events()
+        if error:
+            return error
+        self.generation = 0
+        self.mode = "POSE"
+        self.reason = self.pose_stepper.progress(time.monotonic())
+        self.unlocked = True
+        return ""
+
+    def _pose_command(self, now):
+        stepper = self.pose_stepper
+        assert stepper is not None and self.lowstate is not None
+        q_ref = self.controller.reference_generator.q_ref
+        dq = stepper.command(now, q_ref, self._arm_q(self.lowstate))
+        self._print_pose_events()
+        if stepper.state is PoseState.HOLD:
+            if stepper.blocked:
+                # Re-anchor the reference on the measured joints, so the hold does
+                # not keep pushing a blocked arm towards where it was meant to be.
+                self.controller.initialize(self.lowstate)
+            self._hold(stepper.message)
+            return self.hold_cmd
+        self.reason = stepper.progress(now)
+        cmd = WBCLowCmd_default()
+        cmd.dq_des = dq.tolist()
+        cmd.head = list(self.hold_cmd.head)
+        cmd.left_gripper = self.hold_cmd.left_gripper  # grippers stay as they are
+        cmd.right_gripper = self.hold_cmd.right_gripper
+        return cmd
+
+    def _print_pose_events(self):
+        while self.pose_stepper is not None and self.pose_stepper.events:
+            print(f"lowlevel: {self.pose_stepper.events.popleft()}", flush=True)
+
     def _command(self, now, t):
         if not self.unlocked:
             return self._own_command(t)
+        if self.mode == "POSE":
+            return self._pose_command(now)
         sample = self.latest_wbc
         if (
             self.mode in ("AUTO", "WAITING", "TRACKING")
