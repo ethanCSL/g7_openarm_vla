@@ -1,0 +1,102 @@
+# Dual-arm joint poses for the OptiTrack static calibration, stepped through by
+# the operator console (pose N / pose next / pose prev; see the optitrack README).
+# Joint angles in degrees, J1..J7, in the convention of general.initial_pos.
+#
+# Rules (the lowlevel refuses a file that breaks the first one):
+#   - J6 within +-30 deg, J4 within [-125, -30] deg, every other joint 15 deg
+#     or more inside its limit (g7_openarm_lowlevel/poses.py: allowed_range)
+#   - consecutive poses: TCP orientation differs by 20-45 deg, about pitch,
+#     swing and forearm twist; TCP within 15 cm of its initial_pos position
+#   - both arms change every step (right = mirror of left); grippers are not moved
+# Check after any edit: uv run scripts/check_optitrack_poses.py
+#
+# Target TCP rotation from the initial_pos orientation, in that TCP frame:
+# pitch (x), swing (y), twist (z) of the left arm, in degrees.
+
+[[pose]] # 1: pitch +0, swing -14, twist +25
+left  = [   -11.6,    13.5,     2.3,  -114.9,    16.4,    -0.3,   -44.4 ]
+right = [   -11.6,    13.5,    -2.3,  -114.9,   -16.4,     0.3,   -44.4 ]
+
+[[pose]] # 2: pitch +2, swing -15, twist -12
+left  = [    -9.2,     8.3,     1.2,  -115.0,    -4.8,   -24.1,   -44.2 ]
+right = [    -9.2,     8.3,    -1.2,  -115.0,     4.8,    24.1,   -44.2 ]
+
+[[pose]] # 3: pitch +12, swing -12, twist +16
+left  = [   -15.0,    11.9,     1.5,  -112.9,     9.9,    -7.0,   -28.2 ]
+right = [   -15.0,    11.9,    -1.5,  -112.9,    -9.9,     7.0,   -28.2 ]
+
+[[pose]] # 4: pitch +16, swing +9, twist -3
+left  = [   -14.9,    15.0,    -1.7,  -110.0,   -21.9,     2.9,   -19.7 ]
+right = [   -14.9,    15.0,     1.7,  -110.0,    21.9,    -2.9,   -19.7 ]
+
+[[pose]] # 5: pitch -3, swing +10, twist +30
+left  = [    -8.6,    27.9,     0.5,  -114.2,   -11.8,    16.9,   -45.9 ]
+right = [    -8.6,    27.9,    -0.5,  -114.2,    11.8,   -16.9,   -45.9 ]
+
+[[pose]] # 6: pitch -14, swing -7, twist +13
+left  = [    -2.9,    13.3,     1.2,  -114.4,     1.5,     0.9,   -65.8 ]
+right = [    -2.9,    13.3,    -1.2,  -114.4,    -1.5,    -0.9,   -65.8 ]
+
+[[pose]] # 7: pitch -16, swing -2, twist -15
+left  = [     0.0,    11.6,    -1.4,  -112.7,   -16.9,   -17.5,   -68.4 ]
+right = [     0.0,    11.6,     1.4,  -112.7,    16.9,    17.5,   -68.4 ]
+
+[[pose]] # 8: pitch +0, swing -11, twist +16
+left  = [   -10.9,    12.7,     1.4,  -115.3,     8.0,    -2.7,   -45.5 ]
+right = [   -10.9,    12.7,    -1.4,  -115.3,    -8.0,     2.7,   -45.5 ]
+
+[[pose]] # 9: pitch -8, swing +12, twist +7
+left  = [    -5.2,    22.7,    -0.9,  -112.1,   -26.2,     5.9,   -54.3 ]
+right = [    -5.2,    22.7,     0.9,  -112.1,    26.2,    -5.9,   -54.3 ]
+
+[[pose]] # 10: pitch -8, swing +10, twist -21
+left  = [    -4.8,    14.3,    -3.2,  -111.9,   -36.1,   -12.5,   -53.6 ]
+right = [    -4.8,    14.3,     3.2,  -111.9,    36.1,    12.5,   -53.6 ]
+
+[[pose]] # 11: pitch -2, swing +20, twist +5
+left  = [    -7.3,    25.2,    -1.7,  -108.7,   -33.8,    11.8,   -43.4 ]
+right = [    -7.3,    25.2,     1.7,  -108.7,    33.8,   -11.8,   -43.4 ]
+
+[[pose]] # 12: pitch -10, swing +12, twist -25
+left  = [    -3.9,    14.5,    -3.7,  -110.9,   -40.2,   -13.8,   -54.5 ]
+right = [    -3.9,    14.5,     3.7,  -110.9,    40.2,    13.8,   -54.5 ]
+
+[[pose]] # 13: pitch -15, swing +14, twist -0
+left  = [    -0.7,    22.1,    -1.4,  -109.9,   -33.0,     1.1,   -63.4 ]
+right = [    -0.7,    22.1,     1.4,  -109.9,    33.0,    -1.1,   -63.4 ]
+
+[[pose]] # 14: pitch -2, swing +8, twist +20
+left  = [    -9.0,    23.9,     0.1,  -114.3,   -13.4,    10.2,   -46.3 ]
+right = [    -9.0,    23.9,    -0.1,  -114.3,    13.4,   -10.2,   -46.3 ]
+
+[[pose]] # 15: pitch +8, swing +19, twist -4
+left  = [   -11.7,    20.7,    -2.5,  -107.6,   -34.1,    10.0,   -28.4 ]
+right = [   -11.7,    20.7,     2.5,  -107.6,    34.1,   -10.0,   -28.4 ]
+
+[[pose]] # 16: pitch -11, swing +6, twist -18
+left  = [    -3.6,    13.7,    -2.5,  -112.9,   -29.4,   -14.2,   -58.1 ]
+right = [    -3.6,    13.7,     2.5,  -112.9,    29.4,    14.2,   -58.1 ]
+
+[[pose]] # 17: pitch -11, swing +8, twist +15
+left  = [    -3.9,    22.6,     0.1,  -113.4,   -18.4,     8.1,   -59.9 ]
+right = [    -3.9,    22.6,    -0.1,  -113.4,    18.4,    -8.1,   -59.9 ]
+
+[[pose]] # 18: pitch -7, swing +16, twist -8
+left  = [    -5.4,    20.1,    -2.5,  -110.1,   -36.9,    -0.4,   -51.0 ]
+right = [    -5.4,    20.1,     2.5,  -110.1,    36.9,     0.4,   -51.0 ]
+
+[[pose]] # 19: pitch +14, swing +17, twist +11
+left  = [   -13.4,    24.1,    -1.4,  -107.9,   -21.2,    13.7,   -20.2 ]
+right = [   -13.4,    24.1,     1.4,  -107.9,    21.2,   -13.7,   -20.2 ]
+
+[[pose]] # 20: pitch +14, swing +13, twist -11
+left  = [   -14.2,    14.0,    -2.5,  -109.2,   -30.0,     3.3,   -21.7 ]
+right = [   -14.2,    14.0,     2.5,  -109.2,    30.0,    -3.3,   -21.7 ]
+
+[[pose]] # 21: pitch +25, swing +2, twist +6
+left  = [   -16.8,    14.5,    -0.4,  -107.9,    -8.7,     0.3,    -6.8 ]
+right = [   -16.8,    14.5,     0.4,  -107.9,     8.7,    -0.3,    -6.8 ]
+
+[[pose]] # 22: pitch +0, swing -12, twist +21
+left  = [   -11.3,    13.5,     1.9,  -115.2,    12.0,    -0.9,   -44.9 ]
+right = [   -11.3,    13.5,    -1.9,  -115.2,   -12.0,     0.9,   -44.9 ]

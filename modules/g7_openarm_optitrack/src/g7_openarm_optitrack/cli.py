@@ -9,6 +9,7 @@
 Typical session (the robot and the OptiTrack driver already running):
 
     uv run scripts/optitrack.py static     # 15-30 varied poses, then q
+    uv run scripts/optitrack.py static --auto   # captures by itself (console: pose next)
     uv run scripts/optitrack.py dynamic    # move the arms, then q
     uv run scripts/optitrack.py plot       # newest recording again
 """
@@ -16,6 +17,7 @@ Typical session (the robot and the OptiTrack driver already running):
 from __future__ import annotations
 
 import argparse
+import select
 import shutil
 import signal
 import sys
@@ -115,15 +117,62 @@ def _save_calibration(cal: Calibration, csv_path: Path) -> str:
     return f"calibration saved: {path} (and {DEFAULT_CALIBRATION})"
 
 
+def _fit_lines(session) -> str:
+    lines = session.cal.describe() if session.cal else [session.cal_error]
+    return "  " + "\n  ".join(lines)
+
+
+def _static_terminal(session, streams, save, auto) -> None:
+    """--no-live: commands on stdin; with --auto the captures happen in between."""
+    print("enter: capture   u+enter: remove last   s+enter: save   q+enter: quit")
+    commands = {"": session.capture, "u": session.undo, "s": save}
+    if auto is None:
+        while True:
+            still, _ = session.stillness()
+            print(f"[{streams.status_line()}]\n{still.text}")
+            cmd = input("> ").strip().lower()
+            if cmd == "q":
+                return
+            msg = commands.get(cmd)
+            print(msg() if msg else "unknown command")
+            if cmd in ("", "u"):
+                print(_fit_lines(session))
+    phase = ""
+    next_status = 0.0
+    while True:
+        if select.select([sys.stdin], [], [], 0.1)[0]:
+            line = sys.stdin.readline()
+            if not line:
+                raise EOFError
+            cmd = line.strip().lower()
+            if cmd == "q":
+                return
+            msg = commands.get(cmd)
+            print(msg() if msg else "unknown command")
+            if cmd in ("", "u"):
+                print(_fit_lines(session))
+        now = time.monotonic()
+        captured = auto.poll(now)
+        if captured is not None:
+            print(captured)
+            print(_fit_lines(session))
+        elif auto.phase != phase or now >= next_status:
+            still, _ = session.stillness()
+            print(f"[{streams.status_line()}] {auto.status}\n  {still.text}")
+            next_status = now + 5.0
+        phase = auto.phase
+
+
 def cmd_static(args: argparse.Namespace) -> None:
     from .kinematics import TcpKinematics
-    from .session import StaticSession
+    from .session import AutoCapture, StaticSession
     from .stream import Sampler
 
     gui = _use_gui(args)
     streams, arms, bodies = _open_streams(args)
     log = CsvLog(new_path("static"))
     session = StaticSession(TcpKinematics(), arms, log, args.hold, args.hz, bodies)
+    auto = AutoCapture(session) if args.auto else None
     sampler = Sampler(streams, args.hz, session.on_sample)
     sampler.start()
 
@@ -133,24 +182,19 @@ def cmd_static(args: argparse.Namespace) -> None:
         return _save_calibration(session.cal, log.path)
 
     print(f"logging to {log.path}")
+    if auto is not None:
+        print(
+            f"auto capture: a pose is captured once after any joint moved more than "
+            f"{auto.move_deg:.0f} deg from the last capture and the arms then stayed STILL "
+            f"for {auto.still_s:.0f} s; this tool still sends nothing to the robot"
+        )
     try:
         if gui:
             from .live import StaticView
 
-            StaticView(session, streams, save).run()
+            StaticView(session, streams, save, auto).run()
         else:
-            print("enter: capture   u+enter: remove last   s+enter: save   q+enter: quit")
-            while True:
-                still, _ = session.stillness()
-                print(f"[{streams.status_line()}]\n{still.text}")
-                cmd = input("> ").strip().lower()
-                if cmd == "q":
-                    break
-                msg = {"": session.capture, "u": session.undo, "s": save}.get(cmd)
-                print(msg() if msg else "unknown command")
-                if cmd in ("", "u"):
-                    lines = session.cal.describe() if session.cal else [session.cal_error]
-                    print("  " + "\n  ".join(lines))
+            _static_terminal(session, streams, save, auto)
     except (KeyboardInterrupt, EOFError):
         pass
     finally:
@@ -327,6 +371,12 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("static", help="capture still poses and fit the calibration")
     _add_stream_args(p)
     p.add_argument("--hold", type=float, default=0.5, help="seconds averaged per pose")
+    p.add_argument(
+        "--auto",
+        action="store_true",
+        help="capture each new pose by itself: after any joint moved more than 5 deg, "
+        "once the status stayed STILL for 1 s (keys still work)",
+    )
     p.set_defaults(func=cmd_static)
 
     p = sub.add_parser("dynamic", help="record while moving, live OptiTrack vs FK")

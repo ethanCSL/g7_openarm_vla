@@ -13,7 +13,13 @@ from pathlib import Path
 from g7_openarm_config.config import Topics
 from g7_openarm_utils.layout import LEFT_ARM_ENABLED, RIGHT_ARM_ENABLED
 
-HELP = "status | home | source NAME | wbc start | hold (wbc stop) | help | quit"
+HELP = (
+    "status | home | pose N|next|prev | source NAME | wbc start | hold (wbc stop) | help | quit"
+)
+POSE_HELP = (
+    "pose N | pose next | pose prev: step the arms through optitrack_poses.toml "
+    "(0 = initial_pos); hold stops a move at any time"
+)
 
 
 def _worker(module, function, kwargs, log):
@@ -75,6 +81,7 @@ class Console:
         self.axes = self.ctx.Array("d", [0, 0])
         self.generation = 0
         self.selected = None
+        self.posing = False  # a `pose` move is running; report when it ends
         self.provider = None
         self.wbc = None
         self.core = []
@@ -141,6 +148,7 @@ class Console:
         return self.pipe.recv()
 
     def halt(self, reason="operator hold"):
+        self.posing = False
         mode, _, _, error, _ = self.request("hold", reason)
         if error or mode != "HOLD":
             raise RuntimeError("lowlevel did not enter HOLD")
@@ -208,6 +216,11 @@ class Console:
             self.provider.join()
             self.provider = None
             print(self.failure, flush=True)
+        if self.posing:
+            mode, reason, *_ = self.request("status")
+            if mode != "POSE":
+                self.posing = False
+                print(f"{mode} ({reason})", flush=True)
         if self.wbc:
             if not self.wbc.is_alive():
                 self.halt("WBC exited")
@@ -226,6 +239,8 @@ class Console:
                 print(HELP, "| sources:", ", ".join(self.sources))
                 if self.base_only:
                     print("keyboard source: drive w/s/a/d/q/e (one timed pulse)")
+                else:
+                    print(POSE_HELP)
             case ["source", name]:
                 self.select(name)
             case ["status"]:
@@ -243,6 +258,14 @@ class Console:
                 self.halt()
                 mode, _, _, error, _ = self.request("home")
                 print(error or mode)
+            case ["pose", target] if not self.base_only:
+                self.halt()
+                argument = int(target) if target.isdigit() else target
+                mode, reason, _, error, _ = self.request("pose", argument)
+                print(error or f"{mode}: {reason}")
+                self.posing = not error
+            case ["pose"] if not self.base_only:
+                print(POSE_HELP)
             case ["wbc", "start"]:
                 if self.failure or not self.ready.is_set():
                     print(self.readiness())

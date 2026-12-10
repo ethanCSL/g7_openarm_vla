@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 
 import numpy as np
 
 from .plots import AXIS_COLORS, FK_STYLE, MOCAP_STYLE
-from .session import DynamicSession, StaticSession
+from .session import AutoCapture, DynamicSession, StaticSession
 from .stream import LiveStreams
 
 ARM_COLORS = {"left": "#7048e8", "right": "#0ca678"}
@@ -31,11 +32,17 @@ class StaticView:
         session: StaticSession,
         streams: LiveStreams,
         save: Callable[[], str],
+        auto: AutoCapture | None = None,
     ) -> None:
         self.session = session
         self.streams = streams
         self.save = save
-        self.message = "hold the arms still, then press space"
+        self.auto = auto
+        self.message = (
+            "auto capture: move the arms to the next pose"
+            if auto
+            else "hold the arms still, then press space"
+        )
         self._drawn_version = -1
 
         plt = self.plt = _pyplot()
@@ -44,7 +51,7 @@ class StaticView:
         fig = self.fig
         self.txt_streams = fig.text(0.02, 0.985, "", va="top", family="monospace", fontsize=9)
         self.txt_still = fig.text(0.02, 0.935, "", va="top", fontsize=13, weight="bold")
-        self.txt_fit = fig.text(0.02, 0.865, "", va="top", family="monospace", fontsize=9)
+        self.txt_fit = fig.text(0.02, 0.855, "", va="top", family="monospace", fontsize=9)
         fig.text(0.5, 0.008, self.HELP, ha="center", va="bottom", fontsize=10, weight="bold")
         gs = fig.add_gridspec(
             2, 2, top=0.74, bottom=0.07, left=0.06, right=0.94, hspace=0.35, wspace=0.25
@@ -69,6 +76,9 @@ class StaticView:
             self.message = self.save()
         else:
             return
+        self._print_fit()
+
+    def _print_fit(self) -> None:
         print(self.message)
         cal = self.session.cal
         print("  " + "\n  ".join(cal.describe() if cal else [self.session.cal_error]))
@@ -147,9 +157,15 @@ class StaticView:
         ax.set_zlabel("z")
 
     def _update(self, _frame) -> None:
+        if self.auto is not None:
+            captured = self.auto.poll(time.monotonic())
+            if captured is not None:
+                self.message = captured
+                self._print_fit()
         self.txt_streams.set_text(self.streams.status_line() + f"\nlog: {self.session.log.path}")
         still, _ = self.session.stillness()
-        self.txt_still.set_text(f"{still.text}\n{self.message}")
+        auto = f"\n{self.auto.status}" if self.auto is not None else ""
+        self.txt_still.set_text(f"{still.text}\n{self.message}{auto}")
         self.txt_still.set_color("#2b8a3e" if still.ok else "#c92a2a")
         if self.session.version != self._drawn_version:
             self._redraw_fit()

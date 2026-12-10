@@ -8,6 +8,9 @@ from typing import Any, Sequence
 
 from g7_openarm_config import BaseConfig, DDSConfig
 
+MAX_POSE_SPEED = 0.3  # rad/s
+DEFAULT_POSE_SPEED = 0.2  # rad/s
+
 
 @dataclass(frozen=True, slots=True)
 class LowLevelConfig(BaseConfig):
@@ -20,6 +23,8 @@ class LowLevelConfig(BaseConfig):
     lowstate_timeout: float
     dds: DDSConfig
     wbclowcmd_timeout: float = 0.05
+    # Joint speed [rad/s] of the `pose` moves (at most MAX_POSE_SPEED).
+    pose_max_speed: float = DEFAULT_POSE_SPEED
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.hz) or self.hz <= 0.0:
@@ -34,6 +39,14 @@ class LowLevelConfig(BaseConfig):
 
         if not math.isfinite(self.wbclowcmd_timeout) or self.wbclowcmd_timeout <= 0:
             raise ValueError("lowlevel.wbclowcmd_timeout must be positive and finite")
+
+        if not (
+            math.isfinite(self.pose_max_speed) and 0.0 < self.pose_max_speed <= MAX_POSE_SPEED
+        ):
+            raise ValueError(
+                f"lowlevel.pose_max_speed must be in (0, {MAX_POSE_SPEED}] rad/s, "
+                f"got {self.pose_max_speed}"
+            )
 
         for name, raw, values in (
             (
@@ -115,6 +128,7 @@ class LowLevelConfig(BaseConfig):
             },
             lowstate_timeout=float(section["lowstate_timeout"]),
             wbclowcmd_timeout=float(section.get("wbclowcmd_timeout", 0.05)),
+            pose_max_speed=float(section.get("pose_max_speed", DEFAULT_POSE_SPEED)),
             dds=DDSConfig.from_mapping(data),
         )
 

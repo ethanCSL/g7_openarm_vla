@@ -20,7 +20,7 @@ Motive PC (cameras, NatNet server)          e.g. 192.168.0.100
    │                               ┌── one wired switch ──┐
 Controller PC (x86)                e.g. 192.168.0.101, NIC enx7cc2c65314b0
    ├─ mocap4ros2 driver            ROS 2, ROS_DOMAIN_ID 23 (optitrack.domain_id)
-   ├─ a launcher that moves the arms, e.g. real_vr.py --remote-hardware
+   ├─ a launcher that moves the arms: real.py --remote-hardware (operator console)
    └─ scripts/optitrack.py         reads both DDS domains
    │  DDS domain 0 (dds.domain_id): rt/lowstate, rt/lowcmd
 Jetson Thor                        NIC enP2p6s0
@@ -98,18 +98,20 @@ setting there. Keep the two domain ids different.
    `ros2 topic hz /pose_stamped/base_link` shows about 120 Hz.
 4. **Controller PC, terminal 2: something that moves the arms** to each pose.
    This tool sends no commands, and once a controller has driven the arms Thor
-   holds them at their last target when it stops. For example VR teleoperation:
+   holds them at their last target when it stops. The operator console steps
+   through the pose list for the static fit
+   ([below](#stepping-through-the-pose-list)) and runs VR for `dynamic`:
 
    ```bash
    NIC=enx7cc2c65314b0  # this PC's wired NIC, from `ip -br addr`
-   G7_DDS_INTERFACE=$NIC uv run scripts/real_vr.py --remote-hardware
+   G7_DDS_INTERFACE=$NIC uv run scripts/real.py --remote-hardware
    ```
 
 5. **Controller PC, terminal 3: this tool**, with the same `G7_DDS_INTERFACE`:
 
    ```bash
    NIC=enx7cc2c65314b0
-   G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static
+   G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static --auto
    G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py dynamic
    ```
 
@@ -175,6 +177,67 @@ Both arms share `X` (one base), so an error in one arm's kinematics also tilts
 fitted alone**: an arm whose alone error is near zero has clean kinematics,
 whatever its shared error says.
 
+### Stepping through the pose list
+
+`optitrack_poses.toml` (next to `config.toml`) holds 22 dual-arm joint poses
+made for this fit: consecutive TCP orientations differ by 20-45 deg, about
+pitch, swing and forearm twist, every TCP stays within 15 cm of its
+`initial_pos` position, both arms move on every step and the grippers do not
+move. The operator console steps the arms through them, **one command per
+step**; `static --auto` captures each pose by itself.
+
+1. Terminal 2: `G7_DDS_INTERFACE=$NIC uv run scripts/real.py --remote-hardware`,
+   then at the `g7>` prompt `home`: the arms go to `initial_pos` and the console
+   answers `HOLD`.
+2. Terminal 3: `G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static --auto`.
+3. `pose next` in terminal 2. It answers `POSE: moving to pose 1/22, 3 s left`
+   and, once the arms have settled, `HOLD (reached pose 1/22 after 3.1 s (worst
+   joint L4 0.4 deg off))`. About 1.5 s after the arms stop, terminal 3 prints
+   `auto: captured pose #1 (... samples averaged)`.
+4. `pose next` again after each capture, until pose 22. Then **q** in the
+   OptiTrack window saves the calibration as usual.
+
+| command | does |
+| --- | --- |
+| `pose next` / `pose prev` | next / previous pose, counted from the last pose reached |
+| `pose N` | pose N; `pose 0` is `initial_pos` |
+| `hold` | **HOLD now**: the arms stop where they are, also in the middle of a move |
+| `status` | `POSE` while moving (`last stop=` shows the progress), else `HOLD` and why |
+
+Each move is the `home` move, a straight line in joint space, at
+`lowlevel.pose_max_speed` (config.toml, 0.2 rad/s, at most 0.3) and never
+faster; it ends in HOLD and nothing moves again until the next command. A move
+also stops in HOLD by itself, and stays there, when the feedback is lost
+(`stopped on the way to pose 5/22: feedback lost`), when a joint is more than
+6 deg from its reference (a blocked arm: the reference is moved onto the
+measured joints so it does not push on), or when the joint angles are not
+finite. A pose counts as reached once the arms have settled; a joint more than
+3 deg off is reported (`reached pose 5/22 after 2.9 s (worst joint R4 3.2 deg
+off, more than 3)`): gravity and friction leave the real elbows a little short,
+and `static` records the measured angles anyway. `pose` stops a running WBC first, like
+`home`; after `home` or `wbc start`, `pose next` counts from pose 0 again.
+
+`--auto` captures once a joint has moved more than 5 deg from where the last
+capture was taken and the status has then stayed `STILL` for 1 s; the pose the
+arms are in when it starts is not captured. The keys still work: **space**
+captures by hand (that counts as the capture of this pose), **u** removes the
+last capture and `--auto` then takes the current pose again once it is still.
+Stopping a move with `hold` and waiting also captures that in-between pose; it
+is an ordinary static pose (keep it or press **u**). The tool still sends
+nothing to the robot.
+
+After editing the poses (every joint inside the lowlevel's limits, see the
+file's header), check them. The lowlevel refuses a file with a joint outside
+its allowed range; the check also covers self-collision on every straight path
+between any two poses and whether `solve` can fit them:
+
+```bash
+uv run scripts/check_optitrack_poses.py   # ends with PASS or FAIL and the reasons
+```
+
+Try a new pose list in simulation first: `uv run scripts/sim.py`, then the
+same `home` / `pose next` commands.
+
 ## 2. Dynamic: OptiTrack vs FK while moving
 
 ```bash
@@ -214,6 +277,10 @@ uv run scripts/optitrack.py solve a-static.csv b-static.csv
 | `waiting for synchronised data` | One of the streams above is not live. |
 | Stays `MOVING` | The arms or the markers still move: wait, or check the joint and marker numbers it prints. |
 | `too little rotation between samples` / `all rotations are about nearly one axis` | Capture more poses with the wrists turned about different axes. |
+| `--auto` never captures, status `waiting for a new pose` | No joint has moved 5 deg since the last capture: step to the next pose (`pose next` in the console). |
+| `--auto` stays at `new pose, waiting for 1.0 s STILL` | The arms or markers still move, see `MOVING` above. |
+| `HOLD (stopped on the way to pose N/22: feedback lost)` | Thor's `rt/lowstate` paused. Check Thor; the arms stay held. `pose next` goes on to that pose. |
+| `cannot use .../optitrack_poses.toml: ... outside the allowed range` | The pose file breaks the joint rules; `scripts/check_optitrack_poses.py` lists every joint. |
 | `OptiTrack stamps are ... from this clock: using arrival time instead` | The driver runs on a computer whose clock differs from this one. Harmless; synchronise the clocks (chrony) to keep latency compensation. |
 | `no plot window (...); continuing in the terminal` | No display: use remote desktop, `ssh -X`, or `--no-live`. |
 
