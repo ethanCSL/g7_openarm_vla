@@ -179,23 +179,33 @@ whatever its shared error says.
 
 ### Stepping through the pose list
 
-`optitrack_poses.toml` (next to `config.toml`) holds 22 dual-arm joint poses
-made for this fit: consecutive TCP orientations differ by 20-45 deg, about
-pitch, swing and forearm twist, every TCP stays within 15 cm of its
-`initial_pos` position, both arms move on every step and the grippers do not
-move. The operator console steps the arms through them, **one command per
-step**; `static --auto` captures each pose by itself.
+`optitrack_poses.toml` (next to `config.toml`) holds 28 dual-arm joint poses
+made for fitting the joint zero offsets too ([section 4](#4-joint-zero-offsets)):
+every joint moves widely (J1 -46..44 deg, J2 6..68 with 9 poses of raised
+arms, J3 -12..42, J4 -118..-36, J5 and J7 about +-60, J6 about +-27), every
+joint stays 15 deg or more inside its lowlevel limit, any two poses turn each
+TCP by more than 10 deg about several axes, and the grippers do not move. The
+right arm mirrors the left except J3: the lowlevel limits J3 to [-29.8, 59.6]
+deg on both arms, so a mirrored J3 could only cover +-14.8 deg. The order keeps
+consecutive poses close; the joint moves are still large (up to about 60 deg),
+so a step takes several seconds. `scripts/make_optitrack_poses.py` made the
+list (its docstring says how); the earlier wrist-only list (22 poses near
+`initial_pos`, J1-J4 hardly moving) is kept as `optitrack_poses_narrow.toml`.
+The operator console steps the arms through them, **one command per step**;
+`static --auto` captures each pose by itself.
 
 1. Terminal 2: `G7_DDS_INTERFACE=$NIC uv run scripts/real.py --remote-hardware`,
    then at the `g7>` prompt `home`: the arms go to `initial_pos` and the console
    answers `HOLD`.
 2. Terminal 3: `G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static --auto`.
-3. `pose next` in terminal 2. It answers `POSE: moving to pose 1/22, 3 s left`
-   and, once the arms have settled, `HOLD (reached pose 1/22 after 3.1 s (worst
+3. `pose next` in terminal 2. It answers `POSE: moving to pose 1/28, 3 s left`
+   and, once the arms have settled, `HOLD (reached pose 1/28 after 3.1 s (worst
    joint L4 0.4 deg off))`. About 1.5 s after the arms stop, terminal 3 prints
    `auto: captured pose #1 (... samples averaged)`.
-4. `pose next` again after each capture, until pose 22. Then **q** in the
-   OptiTrack window saves the calibration as usual.
+4. `pose next` again after each capture, until pose 28. Then **q** in the
+   OptiTrack window saves the calibration as usual. Make sure every pose is
+   captured, the raised-arm ones (`arms raised` in the file) above all: they
+   are the poses the earlier recordings lack.
 
 | command | does |
 | --- | --- |
@@ -208,11 +218,11 @@ Each move is the `home` move, a straight line in joint space, at
 `lowlevel.pose_max_speed` (config.toml, 0.2 rad/s, at most 0.3) and never
 faster; it ends in HOLD and nothing moves again until the next command. A move
 also stops in HOLD by itself, and stays there, when the feedback is lost
-(`stopped on the way to pose 5/22: feedback lost`), when a joint is more than
+(`stopped on the way to pose 5/28: feedback lost`), when a joint is more than
 6 deg from its reference (a blocked arm: the reference is moved onto the
 measured joints so it does not push on), or when the joint angles are not
 finite. A pose counts as reached once the arms have settled; a joint more than
-3 deg off is reported (`reached pose 5/22 after 2.9 s (worst joint R4 3.2 deg
+3 deg off is reported (`reached pose 5/28 after 2.9 s (worst joint R4 3.2 deg
 off, more than 3)`): gravity and friction leave the real elbows a little short,
 and `static` records the measured angles anyway. `pose` stops a running WBC first, like
 `home`; after `home` or `wbc start`, `pose next` counts from pose 0 again.
@@ -228,15 +238,32 @@ nothing to the robot.
 
 After editing the poses (every joint inside the lowlevel's limits, see the
 file's header), check them. The lowlevel refuses a file with a joint outside
-its allowed range; the check also covers self-collision on every straight path
-between any two poses and whether `solve` can fit them:
+its allowed range; the check also covers the 15 deg margin to every limit, the
+range each joint covers, the rotation between any two poses, self-collision at
+every pose and on every straight path between any two poses and `initial_pos`,
+and whether `solve` (with the wide list: `solve --joint-offsets`) can fit them:
 
 ```bash
 uv run scripts/check_optitrack_poses.py   # ends with PASS or FAIL and the reasons
+uv run scripts/check_optitrack_poses.py optitrack_poses_narrow.toml   # narrow rules
 ```
 
-Try a new pose list in simulation first: `uv run scripts/sim.py`, then the
-same `home` / `pose next` commands.
+The MuJoCo model has no table. The check lists, as `LOOK`, poses whose hands go
+lower than the narrow list's, or further forward below `initial_pos` TCP height
+\+ 5 cm; the current list has none, but the table must still be checked by eye.
+Neither does it know where the OptiTrack cameras are: a pose whose markers turn
+away from them is not captured (the status stays `MOVING` or a body shows
+`UNTRACKED`).
+
+Try a new pose list in simulation first. On the controller PC, keep the
+simulation's DDS on the loopback interface:
+
+```bash
+G7_DDS_INTERFACE=lo uv run scripts/sim.py   # then home, pose next, ... at g7>
+```
+
+and watch each pose and each move in the viewer: arms clear of each other, of
+the body, and of where the table stands in the lab (the simulation shows no table).
 
 ## 2. Dynamic: OptiTrack vs FK while moving
 
@@ -263,9 +290,73 @@ uv run scripts/optitrack.py plot                  # newest recording
 uv run scripts/optitrack.py plot logs/optitrack/<time>-dynamic.csv --show
 uv run scripts/optitrack.py solve                 # refit from the newest static CSV
 uv run scripts/optitrack.py solve a-static.csv b-static.csv
+uv run scripts/optitrack.py solve --joint-offsets x-static.csv   # section 4
 ```
 
 `plot` fits a calibration on the recording itself when none exists yet.
+`solve` writes `<first CSV>.calib.json` and copies it to `calibration.json`
+unless `--no-default`; `--out` names the file; `--plot-dir DIR` writes the
+figures there instead of next to the CSVs, `--no-plots` skips them.
+
+Every evaluation (`plot`, `dynamic`, the end of `solve`) checks the joint range:
+it prints how many samples lie outside the range of joint angles the
+calibration was fitted on (by more than 1 deg) and warns, since the error there
+is an extrapolation. Calibrations written before this check existed take that
+range from their `sources` recordings, if those are still there.
+
+## 4. Joint zero offsets
+
+The fit can also estimate a zero offset per joint and arm:
+
+```bash
+uv run scripts/optitrack.py solve --joint-offsets logs/optitrack/<time>-static.csv --no-default
+```
+
+Model and sign: `M = X F(q_measured + d) Y`. The kinematics is evaluated at
+the recorded angle plus the offset, so `d = +2 deg` means the joint really sits
+2 deg further in its positive direction than the motor reports, and adding `d`
+to the reported angle corrects it. `calibration.json` states the same in
+`joint_offsets_convention`.
+
+Which joints: J2-J6 by default (`--offset-joints` to change). `X` is one
+transform shared by both arms, `Y` one per arm, and that decides what is
+visible. J7 turns about an axis fixed in the TCP frame, exactly like a change
+of `Y`, so it can never be told apart. Both J1 axes lie on one line (base_link y
+through the shoulders), so the same J1 offset on both arms equals turning `X`
+about that line; only a left-right difference would be visible, and it is not
+fitted. Offsets that are not fitted are written as 0.
+
+What it prints, besides the usual residuals:
+
+- each offset with its standard deviation (Gauss-Newton, from the Jacobian at
+  the solution; it takes the samples as independent), the condition number of
+  the whole fit and of the offsets once `X` and `Y` are fitted, and per offset
+  the share of its effect on the markers that `X` and `Y` cannot imitate
+- `WARNING` lines when a joint varies less than 30 deg in the samples, an
+  offset's standard deviation exceeds 0.5 deg, an offset sits at its +-15 deg
+  bound, or the offsets are ill-conditioned (condition number > 30)
+- a validation on held-out samples, with and without the offsets: leave one
+  pose out for a static CSV (a still stretch, or a 10 s block of a moving
+  recording, is held out whole), plus the jackknife spread of the offsets over
+  those folds, which does not assume independent samples
+
+`--still-from x-dynamic.csv` (repeatable) adds the samples of a recording where
+both arms were still, by the same test `static` uses before a capture (0.5 s
+window: joints within 0.3 deg, markers within 1 mm / 0.3 deg RMS). Stretches of
+nearby still samples are one group in the validation. A dynamic recording
+usually holds only a handful of distinct still poses; then the offsets trade
+off against each other and the validation shows it.
+
+`calibration.json` gains `joint_offsets_deg` (7 per arm), `joint_offsets_std_deg`,
+`joint_offsets_estimated`, `joint_offsets_fit` (conditioning, warnings),
+`joint_range_deg` (the joint range of the fitted samples) and `validation`.
+Older files without them still load, with offsets 0. `dynamic`, `plot` and the
+evaluation after `solve` apply the offsets of the calibration they use.
+
+This only estimates. It changes nothing on the robot: the motor zeros, Thor's
+bus offsets and `config.toml` stay as they are. An offset also absorbs what the
+model lacks that looks like one (link lengths, gravity bending the arm, gear
+backlash), so compare offsets from different pose sets before trusting one.
 
 ## Troubleshooting
 
@@ -279,7 +370,9 @@ uv run scripts/optitrack.py solve a-static.csv b-static.csv
 | `too little rotation between samples` / `all rotations are about nearly one axis` | Capture more poses with the wrists turned about different axes. |
 | `--auto` never captures, status `waiting for a new pose` | No joint has moved 5 deg since the last capture: step to the next pose (`pose next` in the console). |
 | `--auto` stays at `new pose, waiting for 1.0 s STILL` | The arms or markers still move, see `MOVING` above. |
-| `HOLD (stopped on the way to pose N/22: feedback lost)` | Thor's `rt/lowstate` paused. Check Thor; the arms stay held. `pose next` goes on to that pose. |
+| `HOLD (stopped on the way to pose N/28: feedback lost)` | Thor's `rt/lowstate` paused. Check Thor; the arms stay held. `pose next` goes on to that pose. |
+| `WARNING [arm] ...% of the samples are outside the calibrated joint range` | The calibration was fitted on poses that do not reach these angles, so its error there is extrapolated. Capture a static over the wide pose list. |
+| `WARNING ... varies only ... deg in the samples` / `offsets are ill-conditioned` | The samples cannot separate the joint offsets: use the wide pose list. |
 | `cannot use .../optitrack_poses.toml: ... outside the allowed range` | The pose file breaks the joint rules; `scripts/check_optitrack_poses.py` lists every joint. |
 | `OptiTrack stamps are ... from this clock: using arrival time instead` | The driver runs on a computer whose clock differs from this one. Harmless; synchronise the clocks (chrony) to keep latency compensation. |
 | `no plot window (...); continuing in the terminal` | No display: use remote desktop, `ssh -X`, or `--no-live`. |

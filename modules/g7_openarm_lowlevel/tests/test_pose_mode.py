@@ -96,7 +96,7 @@ def test_range_errors_flags_non_finite():
 
 def test_shipped_pose_file_loads():
     poses = load_poses(REPO / "optitrack_poses.toml")
-    assert 20 <= len(poses) <= 24
+    assert 25 <= len(poses) <= 30
     assert not range_errors(poses)
 
 

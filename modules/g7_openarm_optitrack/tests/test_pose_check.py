@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from g7_openarm_optitrack.kinematics import TcpKinematics
-from g7_openarm_optitrack.pose_check import check_poses, synthetic_fit
+from g7_openarm_optitrack.pose_check import WIDE, check_poses, synthetic_fit
 
 REPO = Path(__file__).resolve().parents[3]
 HOME = np.array([-0.301, 0.0, 0.0, -2.268, 0.0, 0.0, -0.931] * 2)
@@ -17,15 +17,45 @@ def kin() -> TcpKinematics:
 
 
 def test_shipped_poses_pass(kin):
+    """optitrack_poses.toml is the wide list: every joint moves widely."""
     from g7_openarm_lowlevel.poses import load_poses
 
-    report = check_poses(kin, load_poses(REPO / "optitrack_poses.toml"), HOME)
+    report = check_poses(kin, load_poses(REPO / "optitrack_poses.toml"), HOME, rules=WIDE)
+    assert report.ok, report.problems
+    for arm in report.arms.values():
+        assert arm.pair_min_deg > 10.0
+        assert np.all(arm.joint_span_deg >= np.array(WIDE.min_joint_span_deg))
+        assert arm.hand_eye == ""
+    assert report.fit.ok and report.offset_fit is not None and report.offset_fit.ok
+
+
+def test_narrow_poses_pass_the_narrow_rules(kin):
+    from g7_openarm_lowlevel.poses import load_poses
+
+    report = check_poses(kin, load_poses(REPO / "optitrack_poses_narrow.toml"), HOME)
     assert report.ok, report.problems
     for arm in report.arms.values():
         assert arm.step_deg.min() >= 20.0 and arm.step_deg.max() <= 45.0
         assert arm.offset_m.max() <= 0.15
         assert arm.hand_eye == ""
     assert report.fit.ok
+    # ...but it is too narrow for joint offsets.
+    text = "\n".join(
+        check_poses(
+            kin, load_poses(REPO / "optitrack_poses_narrow.toml"), HOME, rules=WIDE
+        ).problems
+    )
+    assert "J3 covers only" in text and "J4 covers only" in text
+    assert "poses with the arms raised" in text
+
+
+def test_wide_rules_refuse_close_poses(kin):
+    from g7_openarm_lowlevel.poses import load_poses
+
+    poses = load_poses(REPO / "optitrack_poses.toml")
+    poses = np.vstack([poses, poses[:1] + np.radians(3.0)])  # nearly pose 1 again
+    text = "\n".join(check_poses(kin, poses, HOME, rules=WIDE).problems)
+    assert "turn the TCP only" in text and "need > 10 between any two" in text
 
 
 def test_one_axis_poses_are_refused(kin):

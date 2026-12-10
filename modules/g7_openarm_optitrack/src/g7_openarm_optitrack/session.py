@@ -43,6 +43,81 @@ class Stillness:
     text: str
 
 
+def window_motion(
+    q: dict[str, np.ndarray], marker: dict[str, np.ndarray]
+) -> tuple[float, float, float]:
+    """Over one window of samples, worst over the arms: joint span [deg] (largest
+    peak-to-peak of any joint), marker RMS distance from its mean pose [mm] and [deg].
+
+    ``q`` arm -> (n, 7) joint angles; ``marker`` arm -> (n, 4, 4) arm rigid body in
+    the base rigid body's frame. A window is STILL when all three are within
+    STILL_JOINT_DEG / STILL_MARKER_MM / STILL_MARKER_DEG (``is_still``).
+    """
+    worst_joint = max(float(np.degrees(np.ptp(v, axis=0).max())) for v in q.values())
+    worst_mm = worst_deg = 0.0
+    for M in marker.values():
+        mean = se3.mean_pose(M)
+        dist = np.linalg.norm(M[:, :3, 3] - mean[:3, 3], axis=1) * 1000.0
+        rel = np.swapaxes(mean[:3, :3], 0, 1) @ M[:, :3, :3]
+        worst_mm = max(worst_mm, float(np.sqrt(np.mean(dist**2))))
+        worst_deg = max(worst_deg, float(np.sqrt(np.mean(se3.angle_deg(rel) ** 2))))
+    return worst_joint, worst_mm, worst_deg
+
+
+def is_still(joint_deg: float, marker_mm: float, marker_deg: float) -> bool:
+    return (
+        joint_deg <= STILL_JOINT_DEG
+        and marker_mm <= STILL_MARKER_MM
+        and marker_deg <= STILL_MARKER_DEG
+    )
+
+
+def still_samples(
+    t: np.ndarray,
+    q: dict[str, np.ndarray],
+    marker: dict[str, np.ndarray],
+    hold_s: float = 0.5,
+    hz: float | None = None,
+) -> np.ndarray:
+    """(N,) True at every sample of a recording where ``static`` would have said STILL.
+
+    The same test as ``StaticSession.stillness``: the window of the last
+    ``hold_s`` seconds up to the sample (at least 60 % of its samples present)
+    passes ``is_still`` for every arm given. Samples with a non-finite value
+    are never still and break the windows they fall in.
+    """
+    n = len(t)
+    if hz is None:
+        dt = np.diff(t)
+        hz = 1.0 / float(np.median(dt[dt > 0])) if np.any(dt > 0) else 100.0
+    min_window = max(3, int(0.6 * hold_s * hz))
+    finite = np.isfinite(t).copy()
+    for arm in q:
+        finite &= np.all(np.isfinite(q[arm]), axis=1)
+        finite &= np.all(np.isfinite(marker[arm].reshape(n, -1)), axis=1)
+    bad_before = np.concatenate([[0], np.cumsum(~finite)])  # non-finite samples before index
+    start = np.searchsorted(t, t - hold_s, side="left")
+    out = np.zeros(n, dtype=bool)
+    for i in range(n):
+        s = start[i]
+        if i + 1 - s < min_window or bad_before[i + 1] - bad_before[s] > 0:
+            continue
+        window_q = {arm: v[s : i + 1] for arm, v in q.items()}
+        # Cheap test first: most moving samples fail on the joints alone.
+        if max(np.degrees(np.ptp(v, axis=0).max()) for v in window_q.values()) > STILL_JOINT_DEG:
+            continue
+        out[i] = is_still(*window_motion(window_q, {a: m[s : i + 1] for a, m in marker.items()}))
+    return out
+
+
+def runs(mask: np.ndarray) -> np.ndarray:
+    """(N,) label of the stretch of consecutive True samples each sample is in; -1 where False."""
+    mask = np.asarray(mask, dtype=bool)
+    starts = mask & ~np.concatenate([[False], mask[:-1]])
+    labels = np.cumsum(starts) - 1
+    return np.where(mask, labels, -1)
+
+
 class StaticSession:
     """Hold a pose, capture its average; refit the calibration after every capture."""
 
@@ -88,23 +163,11 @@ class StaticSession:
         window = self._window()
         if len(window) < self._min_window:
             return Stillness(False, "waiting for synchronised data"), window
-        worst_joint = max(
-            np.degrees(np.ptp(np.stack([s.q[arm] for s in window]), axis=0).max())
-            for arm in self.arms
+        worst_joint, worst_mm, worst_deg = window_motion(
+            {arm: np.stack([s.q[arm] for s in window]) for arm in self.arms},
+            {arm: np.stack([marker_in_base_marker(s, arm) for s in window]) for arm in self.arms},
         )
-        worst_mm = worst_deg = 0.0
-        for arm in self.arms:
-            M = np.stack([marker_in_base_marker(s, arm) for s in window])
-            mean = se3.mean_pose(M)
-            dist = np.linalg.norm(M[:, :3, 3] - mean[:3, 3], axis=1) * 1000.0
-            rel = np.swapaxes(mean[:3, :3], 0, 1) @ M[:, :3, :3]
-            worst_mm = max(worst_mm, float(np.sqrt(np.mean(dist**2))))
-            worst_deg = max(worst_deg, float(np.sqrt(np.mean(se3.angle_deg(rel) ** 2))))
-        ok = (
-            worst_joint <= STILL_JOINT_DEG
-            and worst_mm <= STILL_MARKER_MM
-            and worst_deg <= STILL_MARKER_DEG
-        )
+        ok = is_still(worst_joint, worst_mm, worst_deg)
         text = (
             f"{'STILL' if ok else 'MOVING'}  (last {self.hold_s:.1f} s: joints span "
             f"{worst_joint:.2f} deg, markers rms {worst_mm:.2f} mm / {worst_deg:.2f} deg)"
@@ -155,8 +218,9 @@ class StaticSession:
             self.cal_error = f"capture at least {MIN_SAMPLES} poses ({len(self.captures)} so far)"
             return
         fk, marker = self.fk_and_markers()
+        q = {arm: np.stack([s.q[arm] for s in self.captures]) for arm in self.arms}
         try:
-            cal = solve(fk, marker)
+            cal = solve(fk, marker, q=q)
         except CalibrationError as e:
             self.cal_error = str(e)
             return
@@ -289,10 +353,13 @@ class DynamicSession:
         self.log.write(sample)
         fk, measured, pos_mm, rot_deg = {}, {}, {}, {}
         for arm in self.arms:
-            F = self.kin.tcp(arm, sample.q[arm])
+            calibrated = self.cal is not None and arm in self.cal.marker_in_tcp
+            # FK at q + the calibration's joint offsets (zeros when it has none).
+            q = self.cal.model_q(arm, sample.q[arm]) if calibrated else sample.q[arm]
+            F = self.kin.tcp(arm, q)
             M = marker_in_base_marker(sample, arm)
             fk[arm] = F[:3, 3]
-            if self.cal is not None and arm in self.cal.marker_in_tcp:
+            if calibrated:
                 err = tcp_errors(self.cal, arm, F[None], M[None])
                 measured[arm] = err.measured[0, :3, 3]
                 pos_mm[arm] = float(err.pos_mm[0])

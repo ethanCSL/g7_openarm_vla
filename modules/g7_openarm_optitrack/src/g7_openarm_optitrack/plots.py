@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .calibration import Calibration, TcpErrors, tcp_errors
+from .calibration import RANGE_TOLERANCE_DEG, Calibration, TcpErrors, tcp_errors
 from .dataset import Recording
 from .kinematics import TcpKinematics
 
@@ -27,16 +27,44 @@ def new_figure(show: bool, **kwargs):
 
 
 def evaluate(rec: Recording, cal: Calibration, kin: TcpKinematics) -> dict[str, TcpErrors]:
+    """Errors of every sample; FK at q + the calibration's joint offsets, if it has any."""
     errors = {}
+    if cal.offset_joints:
+        print("applying the calibration's joint offsets (FK at q_measured + offset)")
     for arm in rec.arms():
         if arm not in cal.marker_in_tcp:
             print(f"[{arm}] not in the calibration, skipped")
             continue
-        fk = kin.tcp(arm, rec.q[arm])
+        warn_outside_range(cal, arm, rec.q[arm])
+        fk = kin.tcp(arm, cal.model_q(arm, rec.q[arm]))
         errors[arm] = tcp_errors(cal, arm, fk, rec.marker_in_base_marker(arm))
     if not errors:
         raise SystemExit("no arm has both recorded data and a calibration")
     return errors
+
+
+def warn_outside_range(cal: Calibration, arm: str, q: np.ndarray) -> float | None:
+    """Print how many samples lie outside the joint range the calibration was fitted
+    on; returns that share (None: the calibration does not know its range)."""
+    outside = cal.outside_range(arm, q)
+    if outside is None:
+        print(f"[{arm}] the calibration does not record its joint range: coverage not checked")
+        return None
+    share = float(outside.any(axis=1).mean())
+    if share == 0.0:
+        print(f"[{arm}] all samples inside the calibrated joint range")
+        return share
+    per_joint = ", ".join(
+        f"J{j + 1} {100 * v:.0f}%" for j, v in enumerate(outside.mean(axis=0)) if v > 0
+    )
+    lo, hi = np.degrees(cal.joint_range[arm])
+    span = ", ".join(f"J{j + 1} [{lo[j]:.0f}, {hi[j]:.0f}]" for j in range(len(lo)))
+    print(
+        f"WARNING [{arm}] {100 * share:.1f}% of the samples are outside the calibrated joint "
+        f"range (by > {RANGE_TOLERANCE_DEG:.0f} deg; per joint: {per_joint}); errors there are "
+        f"extrapolated. Calibrated range [deg]: {span}"
+    )
+    return share
 
 
 def print_summary(errors: dict[str, TcpErrors]) -> None:
