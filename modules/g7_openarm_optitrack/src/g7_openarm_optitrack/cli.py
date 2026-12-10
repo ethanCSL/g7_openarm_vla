@@ -26,7 +26,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .calibration import Calibration, CalibrationError, solve
+from .calibration import (
+    DEFAULT_OFFSET_JOINTS,
+    MAX_OFFSET_DEG,
+    Calibration,
+    CalibrationError,
+    joint_range,
+    solve,
+)
 from .dataset import DEFAULT_CALIBRATION, CsvLog, Recording, latest, load, new_path
 from .kinematics import ARMS
 
@@ -40,6 +47,16 @@ def _default_arms() -> tuple[str, ...]:
         arm for arm, on in (("left", LEFT_ARM_ENABLED), ("right", RIGHT_ARM_ENABLED)) if on
     )
     return arms or ARMS
+
+
+def _parse_joints(value: str) -> tuple[int, ...]:
+    try:
+        joints = tuple(sorted({int(v) for v in value.split(",") if v.strip()}))
+    except ValueError:
+        joints = ()
+    if not joints or not all(1 <= j <= 7 for j in joints):
+        raise argparse.ArgumentTypeError(f"joints must be numbers 1..7, got {value!r}")
+    return joints
 
 
 def _parse_arms(value: str) -> tuple[str, ...]:
@@ -209,7 +226,27 @@ def _load_calibration(path: Path | None, required: bool) -> Calibration | None:
             raise SystemExit(f"no calibration ({DEFAULT_CALIBRATION}); run `static` first")
         return None
     print(f"calibration: {path}")
-    return Calibration.load(path)
+    cal = Calibration.load(path)
+    if cal.offset_joints:
+        print("\n".join(cal.offset_lines()))
+    if not cal.joint_range:
+        _range_from_sources(cal)
+    return cal
+
+
+def _range_from_sources(cal: Calibration) -> None:
+    """Older calibration files do not store their joint range: take it from the
+    recordings they were fitted on, when those are still there."""
+    paths = [Path(s) for s in cal.sources if Path(s).exists()]
+    if not paths:
+        return
+    q: dict[str, list[np.ndarray]] = {}
+    for p in paths:
+        rec = load(p)
+        for arm in rec.arms():
+            q.setdefault(arm, []).append(rec.q[arm])
+    cal.joint_range = joint_range({arm: np.concatenate(v) for arm, v in q.items()})
+    print(f"joint range not in the calibration file; taken from {', '.join(map(str, paths))}")
 
 
 def cmd_dynamic(args: argparse.Namespace) -> None:
@@ -264,32 +301,93 @@ def cmd_dynamic(args: argparse.Namespace) -> None:
         print(FIGURES_SKIPPED.format(log.path))
 
 
+def _thin_index(n: int) -> np.ndarray:
+    if n <= MAX_SOLVE_SAMPLES:
+        return np.arange(n)
+    return np.linspace(0, n - 1, MAX_SOLVE_SAMPLES).astype(int)
+
+
 def _thin(rec: Recording) -> Recording:
-    if len(rec) <= MAX_SOLVE_SAMPLES:
-        return rec
-    return rec.take(np.linspace(0, len(rec) - 1, MAX_SOLVE_SAMPLES).astype(int))
+    return rec.take(_thin_index(len(rec)))
 
 
-def _fit(rec: Recording) -> Calibration | None:
+def _fit(
+    rec: Recording,
+    groups: np.ndarray | None = None,
+    offset_joints: tuple[int, ...] = (),
+    validate: bool = False,
+) -> Calibration | None:
+    """Fit on (at most MAX_SOLVE_SAMPLES of) ``rec``. ``groups`` labels samples that
+    belong together (one pose, one still stretch) for the validation."""
+    from .calibration import cross_validate
     from .kinematics import TcpKinematics
 
     kin = TcpKinematics()
-    used = _thin(rec)
+    index = _thin_index(len(rec))
+    used = rec.take(index)
     arms = used.arms()
     print(f"fitting a calibration on {len(used)} samples of {rec.path.name} ({', '.join(arms)})")
-    try:
-        cal = solve(
-            {arm: kin.tcp(arm, used.q[arm]) for arm in arms},
-            {arm: used.marker_in_base_marker(arm) for arm in arms},
+    if offset_joints:
+        print(
+            "with joint zero offsets of "
+            + ", ".join(f"J{j}" for j in offset_joints)
+            + " per arm: FK at q_measured + offset"
         )
+    q = {arm: used.q[arm] for arm in arms}
+    marker = {arm: used.marker_in_base_marker(arm) for arm in arms}
+    screws = {arm: kin.screws(arm, q[arm]) for arm in arms} if offset_joints else None
+    fk = {arm: screws[arm].fk for arm in arms} if screws else {a: kin.tcp(a, q[a]) for a in arms}
+    try:
+        cal = solve(fk, marker, screws, offset_joints, q=q)
     except CalibrationError as e:
         print(f"no calibration: {e}")
         return None
     cal.sources = [str(rec.path)]
+    print("  " + "\n  ".join(cal.describe()))
+    if offset_joints:
+        info = cal.offset_fit
+        print(
+            f"  conditioning: whole fit {info['condition_number']:.0f}, offsets once X and Y are "
+            f"fitted {info['offset_condition_number']:.1f}; residual sigma "
+            f"{info['residual_sigma_mm']:.2f} mm (samples taken as independent)"
+        )
+        left = "; ".join(
+            f"{arm} " + " ".join(f"{j} {v:.2f}" for j, v in shares.items())
+            for arm, shares in info["offset_signal_left"].items()
+        )
+        print(f"  share of each offset's effect that X and Y cannot imitate: {left}")
+        for w in info["warnings"]:
+            print(f"WARNING {w}")
+    if validate and groups is not None:
+        cal.validation = cross_validate(
+            fk, marker, np.asarray(groups)[index], screws, offset_joints
+        )
+        _print_validation(cal.validation)
     return cal
 
 
-def _report(rec: Recording, cal: Calibration, show: bool, out: Path | None = None) -> None:
+def _print_validation(v: dict) -> None:
+    print(f"validation on held-out samples, {v['scheme']}:")
+    for model in ("without_offsets", "with_offsets"):
+        if model not in v:
+            continue
+        parts = ", ".join(
+            f"{arm} rms {r['rms_mm']:.1f} mm (p95 {r['p95_mm']:.1f}) / {r['rms_deg']:.2f} deg"
+            for arm, r in v[model].items()
+        )
+        print(f"  {model.replace('_', ' '):>15}: {parts}")
+    for arm, r in v.get("with_offsets", {}).items():
+        jack = r.get("offset_jackknife_std_deg")
+        if jack:
+            print(
+                f"  {arm} offsets' jackknife std over the folds [deg]: "
+                + " ".join(f"{j} {s:.2f}" for j, s in jack.items())
+            )
+
+
+def _report(
+    rec: Recording, cal: Calibration, show: bool, out: Path | None = None, plots: bool = True
+) -> None:
     from .kinematics import TcpKinematics
     from .plots import evaluate, plot_dynamic, plot_static, print_summary
 
@@ -298,6 +396,8 @@ def _report(rec: Recording, cal: Calibration, show: bool, out: Path | None = Non
     print_summary(errors)
     if cal.alone and rec.kind == "static":
         print(cal.describe()[-1])
+    if not plots:
+        return
     out_base = out or rec.path.with_suffix("")
     plot = plot_static if rec.kind == "static" else plot_dynamic
     for path in plot(rec, errors, out_base, show=show):
@@ -326,23 +426,72 @@ def _offline_backend(show: bool) -> None:
         matplotlib.use("Agg")
 
 
+# A moving recording is validated in blocks of this length: neighbouring samples
+# are nearly the same pose, so shorter blocks would validate on what was fitted.
+GROUP_SECONDS = 10.0
+
+
+def _groups(rec: Recording) -> np.ndarray:
+    """Samples that belong together: every static pose alone, else GROUP_SECONDS blocks."""
+    if rec.kind == "static":
+        return np.arange(len(rec))
+    return np.floor((rec.t - rec.t[0]) / GROUP_SECONDS).astype(int)
+
+
+def _still_part(path: Path) -> tuple[Recording, np.ndarray]:
+    """The samples of a recording where both arms were still (session.still_samples,
+    the test `static` uses before a capture), labelled by still stretch."""
+    from .session import runs, still_samples
+
+    rec = load(path)
+    arms = tuple(
+        arm for arm in ARMS if np.isfinite(rec.q[arm]).any() and np.isfinite(rec.mocap[arm]).any()
+    )
+    marker = {arm: rec.marker_in_base_marker(arm) for arm in arms}
+    still = still_samples(rec.t, {arm: rec.q[arm] for arm in arms}, marker)
+    labels = runs(still)
+    if not still.any():
+        raise SystemExit(f"{path}: no still samples")
+    hz = (len(rec) - 1) / max(float(rec.t[-1] - rec.t[0]), 1e-9)
+    seconds = np.bincount(labels[still]) / hz
+    print(
+        f"{path.name}: {int(still.sum())} of {len(rec)} samples still ({', '.join(arms)}), "
+        f"in {len(seconds)} stretches (median {np.median(seconds):.1f} s)"
+    )
+    return rec.take(still), labels[still]
+
+
 def cmd_solve(args: argparse.Namespace) -> None:
     _offline_backend(args.show)
-    paths = args.csv or [latest("static")]
-    rec = _merge([_thin(load(p)) for p in paths])
-    cal = _fit(rec)
+    still_paths = args.still_from or []
+    paths = args.csv or ([] if still_paths else [latest("static")])
+    parts: list[tuple[Recording, np.ndarray]] = []
+    for p in paths:
+        rec = load(p)
+        index = _thin_index(len(rec))
+        parts.append((rec.take(index), _groups(rec)[index]))
+    parts += [_still_part(p) for p in still_paths]
+    # Labels unique across recordings.
+    groups, next_label = [], 0
+    for _, g in parts:
+        groups.append(g + next_label)
+        next_label += int(g.max()) + 1 if len(g) else 0
+    rec = _merge([r for r, _ in parts])
+    offset_joints = args.offset_joints if args.joint_offsets else ()
+    cal = _fit(rec, np.concatenate(groups), offset_joints, validate=not args.no_validate)
     if cal is None:
         raise SystemExit(1)
-    cal.sources = [str(p) for p in paths]
-    out = args.out or paths[0].with_suffix(".calib.json")
+    cal.sources = [str(p) for p in [*paths, *still_paths]]
+    out = args.out or [*paths, *still_paths][0].with_suffix(".calib.json")
     cal.save(out)
     if not args.no_default:
         shutil.copyfile(out, DEFAULT_CALIBRATION)
     print(
         f"calibration saved: {out}" + ("" if args.no_default else f" (and {DEFAULT_CALIBRATION})")
     )
-    for path in paths:
-        _report(load(path), cal, show=args.show)
+    for path in [*paths, *still_paths]:
+        out_base = args.plot_dir / path.stem if args.plot_dir else None
+        _report(load(path), cal, show=args.show, out=out_base, plots=not args.no_plots)
 
 
 def cmd_plot(args: argparse.Namespace) -> None:
@@ -387,8 +536,38 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("solve", help="fit the calibration from recordings")
     p.add_argument("csv", nargs="*", type=Path, help="recordings (default: newest static)")
+    p.add_argument(
+        "--still-from",
+        action="append",
+        type=Path,
+        metavar="CSV",
+        help="also fit on the samples of this (dynamic) recording where both arms were still "
+        "(the STILL test of `static`); repeatable",
+    )
+    p.add_argument(
+        "--joint-offsets",
+        action="store_true",
+        help="also fit joint zero offsets per arm, FK at q_measured + offset (default J2-J6; "
+        "J7 is indistinguishable from the marker placement, J1 from the base), each within "
+        f"+-{MAX_OFFSET_DEG:.0f} deg, with standard deviations and a validation with and "
+        "without them",
+    )
+    p.add_argument(
+        "--offset-joints",
+        type=_parse_joints,
+        default=DEFAULT_OFFSET_JOINTS,
+        metavar="2,3,4,5,6",
+        help="joints whose offsets --joint-offsets fits",
+    )
+    p.add_argument(
+        "--no-validate", action="store_true", help="skip the validation on held-out poses"
+    )
     p.add_argument("--out", type=Path, help="calibration file (default: next to the first CSV)")
     p.add_argument("--no-default", action="store_true", help=f"do not update {DEFAULT_CALIBRATION}")
+    p.add_argument(
+        "--plot-dir", type=Path, help="write the figures there (default: next to the CSV)"
+    )
+    p.add_argument("--no-plots", action="store_true", help="no figures")
     p.add_argument("--show", action="store_true", help="also open the figures")
     p.set_defaults(func=cmd_solve)
 

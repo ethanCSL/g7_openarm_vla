@@ -40,7 +40,7 @@ def test_pose_moves_with_unchanged_grippers_and_hold_stops_it(rig):  # noqa: F81
         node.control_loop()
         mode, reason, *_ = ui.recv()
         assert mode == "HOLD"
-        assert reason == "stopped on the way to pose 1/22: operator hold"
+        assert reason == "stopped on the way to pose 1/28: operator hold"
         step(node, clock, state)
         assert controller.update.call_args.args[-1].dq_des == [0.0] * 14
 
@@ -59,7 +59,7 @@ def test_lost_feedback_stops_a_pose_move(rig):  # noqa: F811
         node.control_loop()
         assert pub.Write.call_count == count  # no rt/lowcmd without feedback
         assert node.mode == "HOLD"
-        assert node.reason == "stopped on the way to pose 3/22: feedback lost"
+        assert node.reason == "stopped on the way to pose 3/28: feedback lost"
         step(node, clock, state, 1.0)  # feedback is back: still holding
         assert node.mode == "HOLD"
         assert controller.update.call_args.args[-1].dq_des == [0.0] * 14
