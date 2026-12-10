@@ -9,6 +9,12 @@ initial_gripper = 0.0 # normalized openness: 0.010=closed, 1.0=open
 # Optional deployment overrides for g7_openarm_config/config.py.
 # domain_id = 0
 # interface = "lo"
+# Unicast DDS, no multicast: the robot-LAN address of every computer on the
+# robot domain, this one's included (controller 192.168.0.101, Thor
+# 192.168.0.102). Both computers must list them, or they do not find each
+# other. [] = multicast (the unitree default). Never used on "lo" (simulation).
+# Override per run: G7_DDS_PEERS="a,b", or G7_DDS_PEERS=none for multicast.
+peers = ["192.168.0.101", "192.168.0.102"]
 
 [hardware]
 hz = 100.0

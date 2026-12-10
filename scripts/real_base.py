@@ -91,11 +91,12 @@ def run_vr_joy(target_topic=Topics.target, joy_topic=Topics.vrjoy, ready=None) -
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
     import numpy as np
-    from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher
+    from unitree_sdk2py.core.channel import ChannelPublisher
     from unitree_sdk2py.utils.hz_sample import RecurrentThread
 
     from g7_openarm_idl import Target, VRJoy
     from g7_openarm_mujoco.mujoco_node import load_hand_default_pose
+    from g7_openarm_utils import ChannelFactoryInitialize
     from g7_openarm_vr.config import config
     from g7_openarm_vr.udp_receiver import JsonUdpReceiver
 

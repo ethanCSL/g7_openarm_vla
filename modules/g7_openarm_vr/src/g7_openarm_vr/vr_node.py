@@ -4,12 +4,13 @@ import time
 
 import numpy as np
 import numpy.typing as npt
-from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher
+from unitree_sdk2py.core.channel import ChannelPublisher
 from unitree_sdk2py.utils.hz_sample import RecurrentThread
 
 from g7_openarm_config.config import Topics
 from g7_openarm_idl import Target, VRJoy, array_to_pose, pose_to_array
 from g7_openarm_mujoco.mujoco_node import load_hand_default_pose
+from g7_openarm_utils import ChannelFactoryInitialize
 
 from .config import config
 from .pose_mapping import RelativePoseMapper

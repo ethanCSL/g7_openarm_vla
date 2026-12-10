@@ -23,7 +23,7 @@ Controller PC (x86)                e.g. 192.168.0.101, NIC enx7cc2c65314b0
    ├─ a launcher that moves the arms: real.py --remote-hardware (operator console)
    └─ scripts/optitrack.py         reads both DDS domains
    │  DDS domain 0 (dds.domain_id): rt/lowstate, rt/lowcmd
-Jetson Thor                        NIC enP2p6s0
+Jetson Thor                        NIC enP3p6s0
    └─ scripts/real_robot.py        Damiao motors, IMU
 ```
 
@@ -82,7 +82,10 @@ setting there. Keep the two domain ids different.
 ### Every session
 
 1. **Motive PC.** Motive running, all three rigid bodies tracked.
-2. **Thor.** `G7_DDS_INTERFACE=enP2p6s0 uv run scripts/real_robot.py`
+2. **Thor.** `G7_DDS_INTERFACE=enP3p6s0 uv run scripts/real_robot.py`. With
+   `[dds] peers` in `config.toml` (unicast DDS, see the root README) it prints
+   `DDS domain 0: enP3p6s0, unicast peers ...`; the controller's launchers print
+   the same peers.
 3. **Controller PC, terminal 1: the driver.** The launch file configures and
    activates the driver itself.
 
@@ -362,7 +365,7 @@ backlash), so compare offsets from different pose sets before trusting one.
 
 | Status or message | Cause and fix |
 | --- | --- |
-| `rt/lowstate: waiting` | Thor is not running, `G7_DDS_INTERFACE` is not set or names the wrong NIC, or `dds.domain_id` differs from Thor's. The root README's [troubleshooting](../../README.md#troubleshooting) applies. |
+| `rt/lowstate: waiting` | Thor is not running, `G7_DDS_INTERFACE` is not set or names the wrong NIC, `dds.domain_id` differs from Thor's, or the two computers' `[dds] peers` differ (one unicast, one multicast). The root README's [troubleshooting](../../README.md#troubleshooting) applies. |
 | `<body>: waiting` | No driver topic: the driver is not running or not `active`, its `ROS_DOMAIN_ID` differs from `optitrack.domain_id`, or the body is missing from its `rigid_bodies:`. Check with `ROS_DOMAIN_ID=23 ros2 topic list`. |
 | `<body>: UNTRACKED in Motive` | The driver sends the body, but Motive is not tracking it: all zeros, or its last pose repeated exactly. Check markers, camera view and the asset in Motive. |
 | `waiting for synchronised data` | One of the streams above is not live. |
@@ -370,7 +373,7 @@ backlash), so compare offsets from different pose sets before trusting one.
 | `too little rotation between samples` / `all rotations are about nearly one axis` | Capture more poses with the wrists turned about different axes. |
 | `--auto` never captures, status `waiting for a new pose` | No joint has moved 5 deg since the last capture: step to the next pose (`pose next` in the console). |
 | `--auto` stays at `new pose, waiting for 1.0 s STILL` | The arms or markers still move, see `MOVING` above. |
-| `HOLD (stopped on the way to pose N/28: feedback lost)` | Thor's `rt/lowstate` paused. Check Thor; the arms stay held. `pose next` goes on to that pose. |
+| `HOLD (stopped on the way to pose N/28: feedback lost)` | Thor's `rt/lowstate` paused. Check Thor; the arms stay held. `pose next` goes on to that pose. If it happens a few minutes after a start while Thor still publishes, multicast is being dropped: use `[dds] peers` on both computers and check with `scripts/dds_link_check.py`. |
 | `WARNING [arm] ...% of the samples are outside the calibrated joint range` | The calibration was fitted on poses that do not reach these angles, so its error there is extrapolated. Capture a static over the wide pose list. |
 | `WARNING ... varies only ... deg in the samples` / `offsets are ill-conditioned` | The samples cannot separate the joint offsets: use the wide pose list. |
 | `cannot use .../optitrack_poses.toml: ... outside the allowed range` | The pose file breaks the joint rules; `scripts/check_optitrack_poses.py` lists every joint. |

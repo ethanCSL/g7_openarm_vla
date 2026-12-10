@@ -1,11 +1,12 @@
 import argparse
 import time
 
-from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
+from unitree_sdk2py.core.channel import ChannelSubscriber
 
 from g7_openarm_config import dds_config
 from g7_openarm_config.config import Topics
 from g7_openarm_idl import WBCLowCmd
+from g7_openarm_utils import ChannelFactoryInitialize
 
 
 class SimpleMonitor:

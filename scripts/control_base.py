@@ -58,10 +58,11 @@ def run_keyboard() -> None:
     """Publish a default arm target plus keyboard-derived rt/vrjoy."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
-    from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelPublisher
+    from unitree_sdk2py.core.channel import ChannelPublisher
 
     from g7_openarm_idl import Target, VRJoy
     from g7_openarm_mujoco.mujoco_node import load_hand_default_pose
+    from g7_openarm_utils import ChannelFactoryInitialize
     from g7_openarm_vr.config import config
 
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
