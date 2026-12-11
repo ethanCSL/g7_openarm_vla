@@ -1,6 +1,8 @@
+import math
 import threading
 import time
 from multiprocessing.connection import Connection
+from pathlib import Path
 
 import numpy as np
 from unitree_sdk2py.idl.default import (
@@ -21,17 +23,37 @@ from g7_openarm_utils.unitree import (
     build_thread,
 )
 
-from .config import config
+from .config import MAX_POSE_SPEED, config
 from .controller import Controller
 from .initializer import InitialPoseSequencer, TcpReachMonitor, initial_arm_positions
 from .pose_mode import PoseState, PoseStepper
 from .poses import default_pose_file, load_poses
 
 
+def pose_speed_or_default(pose_speed: float | None) -> float:
+    """The `pose` move speed [rad/s]: ``pose_speed``, or lowlevel.pose_max_speed when None."""
+    if pose_speed is None:
+        return config.pose_max_speed
+    if not (math.isfinite(pose_speed) and 0.0 < pose_speed <= MAX_POSE_SPEED):
+        raise ValueError(f"pose speed must be in (0, {MAX_POSE_SPEED}] rad/s, got {pose_speed}")
+    return float(pose_speed)
+
+
 class LowLevelNode:
     def __init__(
-        self, initial: bool = True, *, operator: Connection | None = None, prefix: str = ""
+        self,
+        initial: bool = True,
+        *,
+        operator: Connection | None = None,
+        prefix: str = "",
+        pose_file: str | Path | None = None,
+        pose_speed: float | None = None,
     ):
+        # The `pose` commands' list and speed: optitrack_poses.toml next to
+        # config.toml at lowlevel.pose_max_speed, unless a launcher (e.g.
+        # scripts/joint_sweep.py) passes its own for this run.
+        self.pose_file = Path(pose_file) if pose_file is not None else None
+        self.pose_speed = pose_speed_or_default(pose_speed)
         self.lowstate_ready = threading.Event()
 
         self.lowstate: HGLowState_ | None = None
@@ -160,14 +182,14 @@ class LowLevelNode:
 
     def _start_pose(self, target):
         if self.pose_stepper is None:
-            path = default_pose_file()
+            path = self.pose_file or default_pose_file()
             try:
                 poses = load_poses(path)
             except (OSError, ValueError) as exc:
                 return f"cannot use {path}: {exc}"
-            self.pose_stepper = PoseStepper(poses, initial_arm_positions(), config.pose_max_speed)
+            self.pose_stepper = PoseStepper(poses, initial_arm_positions(), self.pose_speed)
             print(
-                f"lowlevel: {len(poses)} poses from {path}, {config.pose_max_speed} rad/s",
+                f"lowlevel: {len(poses)} poses from {path}, {self.pose_speed} rad/s",
                 flush=True,
             )
         if self.mode == "POSE":
@@ -317,9 +339,23 @@ class LowLevelNode:
         self.lowcmd_pub.Write(lowcmd)
 
 
-def main(initial: bool = True, *, operator: Connection | None = None, prefix: str = ""):
+def main(
+    initial: bool = True,
+    *,
+    operator: Connection | None = None,
+    prefix: str = "",
+    pose_file: str | None = None,
+    pose_speed: float | None = None,
+):
+    pose_speed_or_default(pose_speed)  # refuse a bad speed before DDS starts
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
-    _node = LowLevelNode(initial=initial, operator=operator, prefix=prefix)  # keep the node alive
+    _node = LowLevelNode(  # keep the node alive
+        initial=initial,
+        operator=operator,
+        prefix=prefix,
+        pose_file=pose_file,
+        pose_speed=pose_speed,
+    )
     while True:
         time.sleep(1.0)
 

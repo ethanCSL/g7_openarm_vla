@@ -10,7 +10,8 @@ publishes each as a `geometry_msgs/PoseStamped` on `/pose_stamped/<name>`. This
 module reads those topics straight over CycloneDDS (a ROS 2 topic `/x` is the DDS
 topic `rt/x`), so it runs in the project's Python 3.12 environment without
 rclpy, next to `rt/lowstate` from the robot. It only listens: it sends no
-commands to the robot.
+commands to the robot. The one tool built on it that moves the arms is
+`scripts/joint_sweep.py` (section 5), through the lowlevel's `pose` moves.
 
 ## Computers and network
 
@@ -360,6 +361,52 @@ This only estimates. It changes nothing on the robot: the motor zeros, Thor's
 bus offsets and `config.toml` stay as they are. An offset also absorbs what the
 model lacks that looks like one (link lengths, gravity bending the arm, gear
 backlash), so compare offsets from different pose sets before trusting one.
+
+## 5. Joint sweeps: every axis against the URDF
+
+`scripts/joint_sweep.py` turns one joint at a time at constant speed while the
+other joints hold a base pose, records it like `dynamic`, and checks each joint
+on its own. While one joint turns alone, the arm's rigid body turns about that
+joint's axis line, whatever `X`, `Y` and the other joints are. That shows what a
+zero offset cannot explain:
+
+| column | meaning | flagged when |
+|---|---|---|
+| scale | rigid body turn per degree the motor reports (1.000) | off by more than 2 %: gear ratio or encoder |
+| hyst | angle going up minus going down at the same reported angle | over 0.5 deg: backlash |
+| fit | how well one fixed axis explains the sweep [deg, mm] | |
+| axis err | measured axis vs the URDF's, in base_link (with `X` of the same recording), as is / with the fitted offsets | over 90 deg: the joint turns the other way; over 2 deg after the offsets: the axis is tilted |
+| line | distance between the measured and the URDF's axis line next to the TCP | over 10 mm after the offsets |
+
+The same recording also gives `solve --joint-offsets` every joint over a wide
+range, which is what the static lists lacked; the offsets and their validation
+are printed after the table.
+
+```bash
+uv run scripts/joint_sweep.py plan            # ranges, time, collision and table check, no robot
+uv run scripts/joint_sweep.py run --sim       # watch the moves in MuJoCo (records nothing)
+# OptiTrack set up as for `dynamic`, Thor running scripts/real_robot.py:
+G7_DDS_INTERFACE=$NIC uv run scripts/joint_sweep.py run --remote-hardware
+uv run scripts/joint_sweep.py analyze         # again, on the newest *-sweep.csv
+```
+
+`joint_sweep.toml` (next to `config.toml`) sets the base pose, each joint's
+amplitude around it (clipped to the lowlevel's allowed range), the speed (at
+most 0.3 rad/s) and the cycles; `--joints`, `--arms`, `--speed` and `--cycles`
+override it for one run. Every move is a lowlevel `pose` move between two poses
+that differ in one joint: the same path, speed limit and stops as the console's
+`pose` command (a joint 6 deg behind its reference, lost feedback). `run` homes
+first, needs "reached" after every move, and holds the arms on anything else or
+Ctrl+C; at the end the arms go back to initial_pos (`--stay`: they stay at the
+base). `plan` and `run` refuse a plan whose moves, or the way back to
+initial_pos from any pose, come closer than the self-collision clearances, and
+list moves that take a hand lower or further forward than the wide pose list
+ever did (the table is not in the model).
+
+Files, next to the recording `logs/optitrack/<time>-sweep.csv`: the poses the
+lowlevel got (`.poses.toml`), the calibration with the offsets (`.calib.json`;
+`calibration.json` only with `--update-calibration`) and the table as JSON
+(`.report.json`). Like `solve`, it changes nothing on the robot.
 
 ## Troubleshooting
 

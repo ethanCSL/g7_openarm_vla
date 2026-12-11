@@ -68,8 +68,14 @@ def keyboard_source(target_topic, joy_topic, ready, axes):
 
 
 class Console:
-    def __init__(self, sim, remote, replay):
+    def __init__(self, sim, remote, replay, *, pose_file=None, pose_speed=None):
         self.ctx = mp.get_context("spawn")
+        # The lowlevel's `pose` list and speed for this run (None: its defaults).
+        self.pose_options = {
+            key: value
+            for key, value in (("pose_file", pose_file), ("pose_speed", pose_speed))
+            if value is not None
+        }
         session = uuid.uuid4().hex
         self.prefix = Topics.operator_prefix(session)
         self.logdir = Path("logs/operator") / session
@@ -122,6 +128,7 @@ class Console:
                     "g7_openarm_lowlevel.lowlevel_node",
                     operator=child,
                     prefix=self.prefix,
+                    **self.pose_options,
                 )
             )
         finally:

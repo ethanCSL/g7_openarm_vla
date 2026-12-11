@@ -1,0 +1,31 @@
+# Single-joint sweeps for checking the joints against the URDF with OptiTrack
+# (scripts/joint_sweep.py; the module docstring of g7_openarm_optitrack/sweep.py
+# says what is measured). Joint angles in degrees, J1..J7, in the convention of
+# general.initial_pos.
+#
+# The arms hold `base` while one joint at a time goes to base - amplitude, up to
+# base + amplitude, back down (`cycles` times) and back to base, at `speed`. Every
+# move turns that one joint only, at constant speed (the lowlevel's `pose`
+# moves). Both arms sweep the same joint together. A range is clipped to the
+# lowlevel's allowed range (g7_openarm_lowlevel/poses.py: 15 deg inside the
+# joint limits, J4 within [-125, -30], J6 within +-30).
+#
+# Check after any edit (no robot needed):
+#   uv run scripts/joint_sweep.py plan
+# It refuses a plan whose moves (and the way back to initial_pos from every
+# pose) come closer than the self-collision clearances, and lists moves that
+# take a hand lower or further forward than the wide pose list
+# (optitrack_poses.toml) ever did; the table is not in the model, so watch
+# those in `joint_sweep.py run --sim` first. The default base sits inside it.
+
+speed = 0.15 # rad/s, joint speed of the sweeps (the lowlevel allows at most 0.3)
+cycles = 1   # low -> high -> low per joint; 2 doubles the data for the hysteresis
+joints = [ 1, 2, 3, 4, 5, 6, 7 ]
+arms = [ "left", "right" ]
+
+# Sweep base +- this per joint, J1..J7 (before clipping).
+amplitude = [ 30.0, 25.0, 30.0, 35.0, 60.0, 25.0, 60.0 ]
+
+[base]
+left  = [ 25.0, 30.0, 15.0, -90.0, 0.0, 0.0, 0.0 ]
+right = [ 25.0, 30.0, 15.0, -90.0, 0.0, 0.0, 0.0 ]
