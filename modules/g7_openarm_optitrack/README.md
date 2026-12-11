@@ -10,8 +10,9 @@ publishes each as a `geometry_msgs/PoseStamped` on `/pose_stamped/<name>`. This
 module reads those topics straight over CycloneDDS (a ROS 2 topic `/x` is the DDS
 topic `rt/x`), so it runs in the project's Python 3.12 environment without
 rclpy, next to `rt/lowstate` from the robot. It only listens: it sends no
-commands to the robot. The one tool built on it that moves the arms is
-`scripts/joint_sweep.py` (section 5), through the lowlevel's `pose` moves.
+commands to the robot. Section 5 is a second way to the joint zeros that needs
+no OptiTrack: `scripts/joint_sweep.py` moves the arms (the lowlevel's `pose`
+moves) and fits the zeros from the joint torques against gravity.
 
 ## Computers and network
 
@@ -362,51 +363,75 @@ bus offsets and `config.toml` stay as they are. An offset also absorbs what the
 model lacks that looks like one (link lengths, gravity bending the arm, gear
 backlash), so compare offsets from different pose sets before trusting one.
 
-## 5. Joint sweeps: every axis against the URDF
+## 5. Joint zeros from gravity torque (joint sweeps, no OptiTrack)
 
-`scripts/joint_sweep.py` turns one joint at a time at constant speed while the
-other joints hold a base pose, records it like `dynamic`, and checks each joint
-on its own. While one joint turns alone, the arm's rigid body turns about that
-joint's axis line, whatever `X`, `Y` and the other joints are. That shows what a
-zero offset cannot explain:
+`scripts/joint_sweep.py` turns one joint at a time over its range at constant
+speed, down and up, while the other joints hold still, and records every
+`rt/lowstate`: joint angle, velocity and torque (the motors' feedback, and the
+torque `rt/lowcmd` asks for), the grippers and the base orientation from
+`rt/odom`. While joint j turns alone, its motor holds the arm against gravity
+and pushes through friction, so per arm it fits by least squares
+(`g7_openarm_optitrack/gravity.py`)
 
-| column | meaning | flagged when |
-|---|---|---|
-| scale | rigid body turn per degree the motor reports (1.000) | off by more than 2 %: gear ratio or encoder |
-| hyst | angle going up minus going down at the same reported angle | over 0.5 deg: backlash |
-| fit | how well one fixed axis explains the sweep [deg, mm] | |
-| axis err | measured axis vs the URDF's, in base_link (with `X` of the same recording), as is / with the fitted offsets | over 90 deg: the joint turns the other way; over 2 deg after the offsets: the axis is tilted |
-| line | distance between the measured and the URDF's axis line next to the TCP | over 10 mm after the offsets |
+    tau_j = k_j * G_j(q + d) + f_j * sign(dq_j)
 
-The same recording also gives `solve --joint-offsets` every joint over a wide
-range, which is what the static lists lacked; the offsets and their validation
-are printed after the table.
+with `G` the URDF's gravity torque (pinnzoo), `d` the joint zero offsets (same
+convention as section 4: true angle = reported + d), `k_j` a torque scale and
+`f_j` the friction while turning. The up and down sweeps over the same angles
+tell friction from gravity. Every sweep of an arm goes into one fit of all its
+offsets, because an offset also changes the gravity torque of the other
+joints. Only the moving joint's torque is used: a joint that stands still
+sticks somewhere inside its friction band.
 
 ```bash
-uv run scripts/joint_sweep.py plan            # ranges, time, collision and table check, no robot
-uv run scripts/joint_sweep.py run --sim       # watch the moves in MuJoCo (records nothing)
-# OptiTrack set up as for `dynamic`, Thor running scripts/real_robot.py:
+uv run scripts/joint_sweep.py plan            # ranges, gravity slope, time, collision and table check
+uv run scripts/joint_sweep.py run --sim       # the whole run in MuJoCo (recorded to logs/joint_sweep/sim/)
+# Thor running scripts/real_robot.py:
 G7_DDS_INTERFACE=$NIC uv run scripts/joint_sweep.py run --remote-hardware
-uv run scripts/joint_sweep.py analyze         # again, on the newest *-sweep.csv
+uv run scripts/joint_sweep.py analyze         # again, on the newest logs/joint_sweep/*-sweep.csv
 ```
 
-`joint_sweep.toml` (next to `config.toml`) sets the base pose, each joint's
-amplitude around it (clipped to the lowlevel's allowed range), the speed (at
-most 0.3 rad/s) and the cycles; `--joints`, `--arms`, `--speed` and `--cycles`
-override it for one run. Every move is a lowlevel `pose` move between two poses
-that differ in one joint: the same path, speed limit and stops as the console's
-`pose` command (a joint 6 deg behind its reference, lost feedback). `run` homes
-first, needs "reached" after every move, and holds the arms on anything else or
-Ctrl+C; at the end the arms go back to initial_pos (`--stay`: they stay at the
-base). `plan` and `run` refuse a plan whose moves, or the way back to
-initial_pos from any pose, come closer than the self-collision clearances, and
-list moves that take a hand lower or further forward than the wide pose list
-ever did (the table is not in the model).
+What it prints per joint: the offset with its standard deviation (jackknife
+over the sweeps), the torque scale, the friction, the fit residual with and
+without the offsets, the gravity slope along the sweep and the degrees swept;
+then the change to Thor's `config.toml`
+(`<arm>_arm_offset[i] += <arm>_arm_direction[i] * d_i`, rad, from the
+directions of this computer's `config.toml`). Next to the recording:
+`.gravity.json` and `.gravity.png` (torque against angle per joint: measured
+minus friction, the model with and without the offsets). Nothing is changed on
+the robot.
 
-Files, next to the recording `logs/optitrack/<time>-sweep.csv`: the poses the
-lowlevel got (`.poses.toml`), the calibration with the offsets (`.calib.json`;
-`calibration.json` only with `--update-calibration`) and the table as JSON
-(`.report.json`). Like `solve`, it changes nothing on the robot.
+How far to trust it:
+
+- Gravity fixes a joint's zero relative to where the URDF puts the centre of
+  mass of everything after it. The `slope` column (gravity torque change per
+  degree) says how much a URDF error matters: J1-J4 see 0.02-0.1 Nm/deg, the
+  wrist joints about 0.01, so there a few millimetres of centre-of-mass error
+  move the offset by degrees. Joints below 0.015 Nm/deg are flagged.
+- At the base pose the hand's centre of mass lies nearly on the J5 axis, so the
+  `[hold]` table of `joint_sweep.toml` bends the elbow and wrist while J5, J6
+  and J7 sweep (`plan` prints the slope of every sweep).
+- Both J1 axes lie along base_link y: a base pitch (odom, IMU) shifts both J1
+  offsets alike. The report prints their mean; their difference is the joints'.
+- `--bias` also fits a torque offset per joint. It trades off against the zero
+  offset unless a sweep covers a large part of the gravity curve, so it is off
+  by default. `--torque cmd` fits the commanded torque instead of the motors'
+  feedback, as a cross-check.
+- Compare with the OptiTrack offsets of section 4: the two methods share no
+  error source except the joint angles themselves.
+
+`joint_sweep.toml` (next to `config.toml`) sets the base pose, each joint's
+amplitude around it (clipped to the lowlevel's allowed range; the wider, the
+better a scale is told from an offset), the holds, the speed (at most 0.3
+rad/s) and the cycles; `--joints`, `--arms`, `--speed` and `--cycles` override it
+for one run. Every move is a lowlevel `pose` move: the same path, speed limit
+and stops as the console's `pose` command (a joint 6 deg behind its reference,
+lost feedback). `run` homes first, needs "reached" after every move, and holds
+the arms on anything else or Ctrl+C; at the end the arms go back to initial_pos
+(`--stay`: they stay at the base). `plan` and `run` refuse a plan whose moves,
+or the way back to initial_pos from any pose, come closer than the
+self-collision clearances, and list moves that take a hand lower or further
+forward than the wide pose list ever did (the table is not in the model).
 
 ## Troubleshooting
 

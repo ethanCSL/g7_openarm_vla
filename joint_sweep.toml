@@ -1,25 +1,26 @@
-# Single-joint sweeps for checking the joints against the URDF with OptiTrack
-# (scripts/joint_sweep.py; the module docstring of g7_openarm_optitrack/sweep.py
-# says what is measured). Joint angles in degrees, J1..J7, in the convention of
+# Single-joint sweeps for joint zero calibration from gravity torque
+# (scripts/joint_sweep.py; g7_openarm_optitrack/gravity.py says how the zeros
+# are fitted). Joint angles in degrees, J1..J7, in the convention of
 # general.initial_pos.
 #
 # The arms hold `base` while one joint at a time goes to base - amplitude, up to
-# base + amplitude, back down (`cycles` times) and back to base, at `speed`. Every
-# move turns that one joint only, at constant speed (the lowlevel's `pose`
-# moves). Both arms sweep the same joint together. A range is clipped to the
-# lowlevel's allowed range (g7_openarm_lowlevel/poses.py: 15 deg inside the
-# joint limits, J4 within [-125, -30], J6 within +-30).
+# base + amplitude, back down (`cycles` times) and back to the middle, at
+# `speed`. Every move turns that one joint only, at constant speed (the
+# lowlevel's `pose` moves). Both arms sweep the same joint together. A range is
+# clipped to the lowlevel's allowed range (g7_openarm_lowlevel/poses.py: 15 deg
+# inside the joint limits, J4 within [-125, -30], J6 within +-30). The wider the
+# range, the better the fit tells a zero offset from a torque scale.
 #
 # Check after any edit (no robot needed):
 #   uv run scripts/joint_sweep.py plan
-# It refuses a plan whose moves (and the way back to initial_pos from every
-# pose) come closer than the self-collision clearances, and lists moves that
-# take a hand lower or further forward than the wide pose list
-# (optitrack_poses.toml) ever did; the table is not in the model, so watch
-# those in `joint_sweep.py run --sim` first. The default base sits inside it.
+# It prints how strongly gravity turns every joint along its sweep, refuses a
+# plan whose moves (and the way back to initial_pos from every pose) come closer
+# than the self-collision clearances, and lists moves that take a hand lower or
+# further forward than the wide pose list (optitrack_poses.toml) ever did; the
+# table is not in the model, so watch those in `joint_sweep.py run --sim` first.
 
 speed = 0.15 # rad/s, joint speed of the sweeps (the lowlevel allows at most 0.3)
-cycles = 1   # low -> high -> low per joint; 2 doubles the data for the hysteresis
+cycles = 1   # low -> high -> low per joint; 2 doubles the data
 joints = [ 1, 2, 3, 4, 5, 6, 7 ]
 arms = [ "left", "right" ]
 
@@ -29,3 +30,11 @@ amplitude = [ 30.0, 25.0, 30.0, 35.0, 60.0, 25.0, 60.0 ]
 [base]
 left  = [ 25.0, 30.0, 15.0, -90.0, 0.0, 0.0, 0.0 ]
 right = [ 25.0, 30.0, 15.0, -90.0, 0.0, 0.0, 0.0 ]
+
+# While the joint named on the left sweeps, these joints sit here instead of at
+# the base (both arms). At the base the hand's centre of mass lies close to the
+# J5 axis, so gravity hardly turns J5 there; bending the wrist moves it off.
+[hold]
+J5 = { J4 = -60.0, J6 = -25.0, J7 = 60.0 }
+J6 = { J4 = -120.0 }
+J7 = { J4 = -100.0, J5 = 60.0, J6 = -25.0 }

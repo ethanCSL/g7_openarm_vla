@@ -1,42 +1,43 @@
-"""Sweep the arm joints one at a time at constant speed and check them against the URDF.
+"""Sweep the arm joints one at a time at constant speed and fit their zeros from gravity.
 
     uv run scripts/joint_sweep.py plan                       # check the plan, no robot
-    uv run scripts/joint_sweep.py run --sim                  # watch it in MuJoCo first
+    uv run scripts/joint_sweep.py run --sim                  # the whole thing in MuJoCo
     G7_DDS_INTERFACE=$NIC uv run scripts/joint_sweep.py run --remote-hardware
-    uv run scripts/joint_sweep.py analyze [recording.csv]    # analyse again, offline
+    uv run scripts/joint_sweep.py analyze [recording.csv]    # fit again, offline
 
 `run` starts the controllers like real.py / sim.py (with --remote-hardware the
 hardware interface runs on Thor: scripts/real_robot.py), homes the arms to
 initial_pos, and moves them through the sweeps of joint_sweep.toml with the
-lowlevel's `pose` moves: every move turns one joint at constant speed (see
-g7_openarm_optitrack/sweep.py). Each move must end in "reached"; anything else
-(a joint lagging behind, lost feedback, Ctrl+C) holds the arms and stops the
-run. At the end the arms go back to initial_pos (--stay: they stay at the base
-pose).
+lowlevel's `pose` moves: every move turns one joint at constant speed over its
+range, down and up (g7_openarm_optitrack/sweep.py). Each move must end in
+"reached"; anything else (a joint lagging behind, lost feedback, Ctrl+C) holds
+the arms and stops the run. At the end the arms go back to initial_pos
+(--stay: they stay at the base pose).
 
-Meanwhile the joint angles and the OptiTrack rigid bodies are recorded into
-logs/optitrack/<time>-sweep.csv, the format of `optitrack.py dynamic`, so
-`optitrack.py solve` / `plot` read it too. The poses the lowlevel was given go
-next to it (<time>-sweep.poses.toml). The analysis then prints, per joint:
-scale (rigid body turn per reported degree), hysteresis (up minus down),
-how well one fixed axis fits, and the angle / distance between the measured
-axis and the URDF's, without and with the joint zero offsets fitted on the same
-recording (calibration.solve, FK at q_measured + offset). Results:
-<time>-sweep.report.json and <time>-sweep.calib.json (calibration.json is left
-alone unless --update-calibration).
+Meanwhile every rt/lowstate is recorded: joint angle, velocity and torque
+(motor feedback, and the torque rt/lowcmd asks for), gripper openness and the
+base orientation from rt/odom, to logs/joint_sweep/<time>-sweep.csv
+(logs/joint_sweep/sim/ for --sim). The fit (g7_openarm_optitrack/gravity.py)
+then takes, per arm, the moving joint's torque in every sweep and solves by
+least squares
 
-OptiTrack must be set up as for `optitrack.py dynamic` (Motive streaming, the
-mocap4ros2 driver on the controller PC, the rigid bodies of [optitrack]).
+    tau_j = k_j * G_j(q + offset) + f_j * sign(dq_j)
+
+for the zero offsets of all joints at once (G: the URDF's gravity torque), with
+a torque scale k_j and friction f_j per joint. It prints the offsets with their
+jackknife standard deviations, how strongly gravity turned each joint, and the
+change to Thor's config.toml; <time>-sweep.gravity.json and .gravity.png go
+next to the recording. Nothing is changed on the robot.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import signal
 import sys
 import time
+import tomllib
 from itertools import pairwise
 from pathlib import Path
 
@@ -44,7 +45,7 @@ import numpy as np
 
 POLL_S = 0.2
 STATUS_EVERY_S = 5.0
-STREAMS_TIMEOUT_S = 10.0
+RECORDER_TIMEOUT_S = 10.0
 READY_TIMEOUT_S = 15.0
 HOME_TIMEOUT_S = 60.0
 MOVE_TIMEOUT_MARGIN_S = 15.0  # beyond the move's own duration and settle timeout
@@ -52,6 +53,7 @@ MOVE_TIMEOUT_MARGIN_S = 15.0  # beyond the move's own duration and settle timeou
 # along the wide pose list (optitrack_poses.toml, run on the robot), by more than this.
 TABLE_TOLERANCE_M = 0.0
 PATH_POINTS = 9  # samples per move for the table check
+GAP_S = 10.0  # between recordings analysed together
 
 
 # ------------------------------------------------------------------ helpers
@@ -115,6 +117,8 @@ def _make_plan(spec):
 
 def _print_plan(path: Path, plan, speed: float) -> None:
     from g7_openarm_lowlevel.initializer import initial_arm_positions
+    from g7_openarm_optitrack.gravity import WEAK_SLOPE_NM_PER_DEG, planned_slopes
+    from g7_openarm_optitrack.sweep import hold_text
 
     spec = plan.spec
     print(
@@ -123,6 +127,7 @@ def _print_plan(path: Path, plan, speed: float) -> None:
     )
     minutes = plan.duration(initial_arm_positions(), speed) / 60.0
     print(f"  {len(plan.poses)} moves, about {minutes:.1f} min")
+    slopes = planned_slopes(plan)
     for arm_i, arm in enumerate(("left", "right")):
         sl = slice(7 * arm_i, 7 * arm_i + 7)
         base = np.degrees(plan.spec.base[sl])
@@ -134,6 +139,21 @@ def _print_plan(path: Path, plan, speed: float) -> None:
                     f"{v:7.1f}" if j + 1 in spec.joints else "      -" for j, v in enumerate(values)
                 )
                 print(f"        {name:>5} " + " ".join(cells))
+            cells = (f"{v:7.3f}" if np.isfinite(v) else "      -" for v in slopes[sl])
+            print("        slope " + " ".join(cells) + "  Nm/deg of gravity along the sweep")
+    for joint in spec.joints:
+        if spec.hold.get(joint):
+            print(f"  while J{joint} sweeps: {hold_text(spec.hold[joint])}")
+    weak = [
+        f"{'LR'[i // 7]}{i % 7 + 1}"
+        for i in range(14)
+        if np.isfinite(slopes[i]) and slopes[i] < WEAK_SLOPE_NM_PER_DEG
+    ]
+    if weak:
+        print(
+            f"  gravity turns {', '.join(weak)} by less than {WEAK_SLOPE_NM_PER_DEG} Nm/deg: their "
+            "offsets depend on the URDF's centre of mass as much as on the data"
+        )
 
 
 def _hand_envelope(hands, points) -> tuple[float, float, float]:
@@ -221,7 +241,8 @@ def _write_poses(plan, path: Path, spec_path: Path, speed: float) -> None:
 
     header = (
         f"Joint sweep poses for the lowlevel (scripts/joint_sweep.py), from {spec_path},\n"
-        f"{speed:g} rad/s. Pose k is reached from pose k-1 by one joint turning alone."
+        f"{speed:g} rad/s. Within a sweep, pose k is reached from pose k-1 by one joint "
+        "turning alone."
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(plan.to_toml(header))
@@ -258,30 +279,24 @@ class Aborted(RuntimeError):
     pass
 
 
-def _open_streams(args: argparse.Namespace, arms: tuple[str, ...]):
-    from g7_openarm_optitrack.config import OptiTrackConfig
-    from g7_openarm_optitrack.stream import LiveStreams
+def _start_recorder(path: Path):
+    from g7_openarm_optitrack.torque_log import TorqueRecorder
 
-    cfg = OptiTrackConfig.load().with_overrides(
-        args.opti_domain, args.opti_interface, args.topic_prefix
-    )
-    streams = LiveStreams(cfg, arms, use_stamp=not args.arrival_time)
-    print(streams.describe())
-    deadline = time.monotonic() + STREAMS_TIMEOUT_S
+    recorder = TorqueRecorder(path)
+    deadline = time.monotonic() + RECORDER_TIMEOUT_S
     while True:
         time.sleep(0.5)
-        status = streams.status()
-        if all(age is not None and age < 0.5 for _, _, age in status):
-            print(f"streams: {streams.status_line()}")
-            return streams
+        age = recorder.age()
+        if age is not None and age < 0.5:
+            print(f"recording to {path} ({recorder.status_line()})")
+            return recorder
         if time.monotonic() > deadline:
-            raise Aborted(
-                f"OptiTrack or the robot is not streaming: {streams.status_line()} "
-                "(optitrack.py dynamic needs the same; --no-optitrack moves without recording)"
-            )
+            line = recorder.status_line()
+            recorder.stop()
+            raise Aborted(f"no rt/lowstate to record after {RECORDER_TIMEOUT_S:.0f} s ({line})")
 
 
-def _wait(console, busy: str, timeout: float, streams=None, label: str = "") -> tuple[str, str]:
+def _wait(console, busy: str, timeout: float, monitor=None, label: str = "") -> tuple[str, str]:
     """Poll the lowlevel until it leaves mode ``busy``; hold it after ``timeout`` s."""
     start = last = time.monotonic()
     while True:
@@ -297,8 +312,8 @@ def _wait(console, busy: str, timeout: float, streams=None, label: str = "") -> 
         if now - last >= STATUS_EVERY_S:
             last = now
             line = f"  {label}{reason}"
-            if streams is not None:
-                line += f"  [{streams.status_line()}]"
+            if monitor is not None:
+                line += f"  [{monitor.status_line()}]"
             print(line, flush=True)
 
 
@@ -327,7 +342,7 @@ def _move_timeout(a: np.ndarray, b: np.ndarray, speed: float) -> float:
     )
 
 
-def drive(console, plan, speed: float, *, streams=None, stay: bool = False) -> None:
+def drive(console, plan, speed: float, *, monitor=None, stay: bool = False) -> None:
     """home, poses 1..N, then pose 0 (initial_pos) unless ``stay``. Raises Aborted."""
     from g7_openarm_lowlevel.initializer import initial_arm_positions
 
@@ -336,7 +351,7 @@ def drive(console, plan, speed: float, *, streams=None, stay: bool = False) -> N
     _, _, _, error, _ = console.request("home")
     if error:
         raise Aborted(f"home: {error}")
-    mode, reason = _wait(console, "HOME", HOME_TIMEOUT_S, streams, "home: ")
+    mode, reason = _wait(console, "HOME", HOME_TIMEOUT_S, monitor, "home: ")
     if reason != "default pose reached":
         raise Aborted(f"home: {mode} ({reason})")
     print("home: initial_pos reached", flush=True)
@@ -350,16 +365,21 @@ def drive(console, plan, speed: float, *, streams=None, stay: bool = False) -> N
         _, _, _, error, _ = console.request("pose", k)
         if error:
             raise Aborted(f"pose {k}: {error}")
-        mode, reason = _wait(console, "POSE", _move_timeout(q_from, q_to, speed), streams, label)
+        mode, reason = _wait(console, "POSE", _move_timeout(q_from, q_to, speed), monitor, label)
         if not reason.startswith("reached"):
             raise Aborted(f"pose {k} ({what}): {mode}, {reason}")
         print(f"{label}{reason}", flush=True)
         q_from = q_to
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    from g7_openarm_optitrack.dataset import CsvLog, new_path
+def _recording_path(sim: bool) -> Path:
+    from g7_openarm_optitrack.torque_log import LOG_DIR
 
+    folder = LOG_DIR / "sim" if sim else LOG_DIR
+    return folder / f"{time.strftime('%Y-%m-%d_%H-%M-%S')}-sweep.csv"
+
+
+def cmd_run(args: argparse.Namespace) -> int:
     spec_path, spec = _load_spec(args)
     speed = _speed(spec)
     plan = _make_plan(spec)
@@ -374,13 +394,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(
             "\nThe moves above were not checked against the table: watch them in `run --sim` first."
         )
-    record = not (args.sim or args.no_optitrack)
-    csv_path = new_path("sweep")
+    record = not args.no_record
+    csv_path = _recording_path(args.sim)
     pose_path = csv_path.with_suffix(".poses.toml")
     _write_poses(plan, pose_path, spec_path, speed)
     print(f"\nposes for the lowlevel: {pose_path}")
     if not record:
-        print("not recording" + (" (sim)" if args.sim else " (--no-optitrack)"))
+        print("not recording (--no-record)")
     if not args.yes:
         where = "in MuJoCo" if args.sim else "THE REAL ARMS"
         try:
@@ -400,8 +420,6 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     from operator_console import Console
 
-    from g7_openarm_optitrack.stream import Sampler
-
     def terminate(_signal, _frame):
         raise KeyboardInterrupt
 
@@ -410,19 +428,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         args.sim, args.remote_hardware, None, pose_file=str(pose_path), pose_speed=speed
     )
     print(f"controller logs: {console.logdir}")
-    streams = sampler = log = None
+    recorder = None
     failure = ""
     try:
         try:
             console.boot()  # with the hardware here, rt/lowstate starts only now
             _wait_ready(console)
             if record:
-                streams = _open_streams(args, spec.arms)
-                log = CsvLog(csv_path)
-                sampler = Sampler(streams, args.hz, log.write)
-                sampler.start()
-                print(f"recording to {csv_path}")
-            drive(console, plan, speed, streams=streams, stay=args.stay)
+                recorder = _start_recorder(csv_path)
+            drive(console, plan, speed, monitor=recorder, stay=args.stay)
         except KeyboardInterrupt:
             failure = "interrupted (Ctrl+C)"
         except (Aborted, RuntimeError) as exc:
@@ -434,154 +448,165 @@ def cmd_run(args: argparse.Namespace) -> int:
                 print(f"closing the controllers: {exc}")
     finally:
         signal.signal(signal.SIGTERM, previous)
-        if sampler is not None:
-            sampler.stop()
-        if log is not None:
-            log.close()
+        if recorder is not None:
+            recorder.stop()
     if failure:
         print(
             f"\nSTOPPED: {failure}\nThe arms hold where they are. Controller logs: {console.logdir}"
         )
     else:
         print("\nall sweeps done")
-    if log is None:
-        if not record:
-            pose_path.unlink(missing_ok=True)  # nothing recorded: no orphan pose file
+    if recorder is None:
+        pose_path.unlink(missing_ok=True)  # nothing recorded: no orphan pose file
         return 1 if failure else 0
-    print(f"{log.rows} samples -> {csv_path}")
-    if log.rows < 2 or args.no_analyze:
+    print(f"{recorder.rows} samples -> {csv_path}")
+    if recorder.rows < 2 or args.no_analyze:
         return 1 if failure else 0
-    analyze([csv_path], args.offset_joints, update_calibration=args.update_calibration)
+    try:
+        analyze([csv_path], args)
+    except (ValueError, SystemExit) as exc:
+        print(f"no fit: {exc}")
+        return 1
     return 1 if failure else 0
 
 
 # ------------------------------------------------------------------- analyze
 
 
-def analyze(
-    paths: list[Path],
-    offset_joints: tuple[int, ...],
-    *,
-    update_calibration: bool = False,
-) -> list:
-    from g7_openarm_optitrack.calibration import OFFSET_CONVENTION
-    from g7_openarm_optitrack.cli import _fit, _groups, _merge
-    from g7_openarm_optitrack.dataset import DEFAULT_CALIBRATION, load
-    from g7_openarm_optitrack.kinematics import ARMS, TcpKinematics
-    from g7_openarm_optitrack.sweep import JointResult, compare_axis, fit_recording, report_lines
+def _concat(recs):
+    from g7_openarm_optitrack.torque_log import TorqueRecording
 
-    recs = [load(p) for p in paths]
-    rec = recs[0] if len(recs) == 1 else _merge(recs)
-    finite = np.ones(len(rec), dtype=bool)
-    for arm in ARMS:
-        if np.isfinite(rec.q[arm]).any():
-            finite &= np.all(np.isfinite(rec.q[arm]), axis=1) & np.all(
-                np.isfinite(rec.mocap[arm]), axis=1
-            )
-    finite &= np.all(np.isfinite(rec.mocap["base"]), axis=1)
-    if not finite.all():
-        print(f"{int((~finite).sum())} of {len(rec)} samples without data dropped")
-        rec = rec.take(np.flatnonzero(finite))
-    arms = rec.arms()
-    if not arms or len(rec) < 10:
-        raise SystemExit(
-            f"{', '.join(map(str, paths))}: no arm with joint angles and OptiTrack data"
-        )
+    if len(recs) == 1:
+        return recs[0]
+    parts, shift = [], 0.0
+    for rec in recs:
+        parts.append(rec.t - rec.t[0] + shift)
+        shift = parts[-1][-1] + GAP_S
+    fields = {
+        name: np.concatenate([getattr(r, name) for r in recs])
+        for name in TorqueRecording.__dataclass_fields__
+        if name != "t"
+    }
+    return TorqueRecording(t=np.concatenate(parts), **fields)
+
+
+def _hardware_config() -> tuple[Path | None, dict]:
+    from g7_openarm_config.loader import find_config_path
+
+    try:
+        path = find_config_path()
+        with path.open("rb") as file:
+            return path, tomllib.load(file).get("hardware", {})
+    except Exception:
+        return None, {}
+
+
+def _print_hardware_offsets(fits) -> dict:
+    from g7_openarm_optitrack.gravity import hardware_offsets
+
+    path, hardware = _hardware_config()
+    rows = hardware_offsets(fits, hardware)
+    if not rows:
+        print("\n(no [hardware] arm directions in config.toml: no change for the robot printed)")
+        return {}
     print(
-        f"\nanalysing {len(rec)} samples ({', '.join(arms)}) of {', '.join(p.name for p in paths)}"
+        "\n-- for the hardware interface (Thor's config.toml, [hardware]):\n"
+        "   <arm>_arm_offset[i] += <arm>_arm_direction[i] * offset_i   [rad]\n"
+        f"   directions and the old values below are this computer's ({path});\n"
+        "   if Thor's offsets differ, add the change there instead. Not applied."
     )
+    out = {}
+    for arm, row in rows.items():
+        print(f"  {arm}: change " + "[" + ", ".join(f"{v:+.4f}" for v in row["change"]) + " ]")
+        print(f"  {arm}_arm_offset = [ " + ", ".join(f"{v:.6f}" for v in row["new"]) + " ]")
+        out[arm] = {
+            "direction_times_offset_rad": [float(v) for v in row["change"]],
+            "old": row["old"],
+            "new": row["new"],
+        }
+    return out
 
-    q = {arm: rec.q[arm] for arm in arms}
-    marker = {arm: rec.marker_in_base_marker(arm) for arm in arms}
-    sweeps, fits = fit_recording(rec.t, q, marker)
-    if not fits:
-        raise SystemExit("no single-joint sweep found in the recording")
-    seen = sorted({(s.arm, s.joint + 1) for s in sweeps})
-    print(f"{len(sweeps)} single-joint sweeps: " + ", ".join(f"{a} J{j}" for a, j in seen))
 
-    groups = _groups(rec)
-    print("\n-- calibration without joint offsets (the URDF as it is)")
-    plain = _fit(rec, groups)
-    fitted = None
-    if offset_joints:
-        print("\n-- calibration with joint zero offsets")
-        fitted = _fit(rec, groups, offset_joints, validate=True)
+def analyze(paths: list[Path], args: argparse.Namespace) -> dict:
+    from g7_openarm_optitrack.gravity import (
+        REPORT_LEGEND,
+        common_j1,
+        fit,
+        plot,
+        report_lines,
+    )
+    from g7_openarm_optitrack.torque_log import load
 
-    kin = TcpKinematics()
-    results = []
-    for f in fits:
-        r = JointResult(f)
-        if plain is not None:
-            r.model = compare_axis(f, plain.base_link_in_base_marker, kin)
-        if fitted is not None:
-            r.corrected = compare_axis(
-                f, fitted.base_link_in_base_marker, kin, fitted.offsets(f.arm)
-            )
-        r.judge()
-        results.append(r)
-
-    print("\n-- every joint's axis from its sweeps")
+    recs = []
+    for path in paths:
+        try:
+            recs.append(load(path))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"cannot read {path}: {exc}") from exc
+    rec = _concat(recs)
+    if len(rec) < 10:
+        raise SystemExit(f"{', '.join(map(str, paths))}: too few samples ({len(rec)})")
+    no_odom = ~np.all(np.isfinite(rec.quat), axis=1)
     print(
-        "scale: rigid body turn per reported degree (1.000). hyst: up minus down [deg].\n"
-        "fit: how well one fixed axis explains the sweep [deg|mm]. axis err / line: measured\n"
-        "axis vs the URDF's in base_link, as is / with the fitted joint offsets."
+        f"\nfitting {len(rec)} samples of {', '.join(p.name for p in paths)}, torque "
+        f"{'motor feedback (tau_est)' if args.torque == 'est' else 'commanded (rt/lowcmd)'}"
     )
-    for line in report_lines(results):
+    if no_odom.any():
+        print(f"  {int(no_odom.sum())} samples without rt/odom: base taken as level there")
+    started = time.monotonic()
+    fits, samples = fit(
+        rec,
+        offset_joints=args.offset_joints,
+        bias=args.bias,
+        torque=args.torque,
+        fit_hz=args.fit_hz,
+    )
+    for arm, s in samples.arms.items():
+        print(f"  {arm}: {len(s.pos)} samples in {len(s.sweeps)} single-joint sweeps")
+    print(f"  solved in {time.monotonic() - started:.1f} s")
+
+    print("\n-- tau = scale * G(q + offset) + fric * sign(dq), least squares per arm")
+    print(REPORT_LEGEND)
+    for line in report_lines(fits):
         print(line)
+    j1 = common_j1(fits)
+    if j1 is not None:
+        print(
+            "\nJ1 of both arms turns about base_link y: their mean offset "
+            f"{np.degrees(j1):+.2f} deg is also what a base pitch (odom/IMU) of that size\n"
+            "gives; their difference is the joints' alone."
+        )
+    hardware = _print_hardware_offsets(fits) if args.offset_joints else {}
+    flagged = sum(len(f.notes) for f in fits.values())
+    print(f"\n{flagged} joint(s) flagged (!) above" if flagged else "\nno joint flagged")
 
-    base = paths[0].with_suffix("")
+    stem = paths[0].with_suffix("")
     report = {
         "recordings": [str(p) for p in paths],
         "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "joints": [r.to_dict() for r in results],
+        "model": "tau = scale * G_urdf(q + offset) + friction * sign(dq)"
+        + (" + bias" if args.bias else ""),
+        "torque": args.torque,
+        "offset_convention": "true joint angle = reported angle + offset",
+        "arms": {arm: f.to_dict() for arm, f in fits.items()},
+        "common_j1_offset_deg": None if j1 is None else float(np.degrees(j1)),
+        "hardware_offsets": hardware,
     }
-    if fitted is not None:
-        print(
-            "\n-- joint zero offsets fitted on the sweeps [deg] ("
-            + OFFSET_CONVENTION.split(":")[0]
-            + ")"
-        )
-        report["offset_convention"] = OFFSET_CONVENTION
-        report["joint_offsets_deg"] = {}
-        for arm in fitted.arms:
-            d = np.degrees(fitted.offsets(arm))
-            std = np.degrees(fitted.offset_std.get(arm, np.full(7, np.nan)))
-            print(
-                f"  {arm:5s} "
-                + "  ".join(
-                    f"J{j + 1} {d[j]:+6.2f}" + (f"+-{std[j]:.2f}" if np.isfinite(std[j]) else "")
-                    for j in range(7)
-                    if j + 1 in fitted.offset_joints
-                )
-            )
-            report["joint_offsets_deg"][arm] = d.tolist()
-        calib_path = Path(f"{base}.calib.json")
-        fitted.save(calib_path)
-        print(f"calibration with these offsets: {calib_path}")
-        if update_calibration:
-            shutil.copyfile(calib_path, DEFAULT_CALIBRATION)
-            print(f"  and copied to {DEFAULT_CALIBRATION}")
-        print("  not applied to the robot: check the sign convention before changing config.toml")
-    flagged = [r for r in results if r.notes]
-    print(
-        "\n"
-        + (
-            f"{len(flagged)} joint(s) flagged (!) above"
-            if flagged
-            else "no joint flagged: every axis matches the URDF within the tolerances"
-        )
-    )
-    report_path = Path(f"{base}.report.json")
-    report_path.write_text(json.dumps(report, indent=2, default=float))
-    print(f"report: {report_path}")
-    return results
+    json_path = Path(f"{stem}.gravity.json")
+    json_path.write_text(json.dumps(report, indent=2))
+    png = plot(fits, Path(f"{stem}.gravity.png"), f"{paths[0].name}: gravity torque vs joint angle")
+    print(f"report: {json_path}\nplot:   {png}")
+    return fits
 
 
 def cmd_analyze(args: argparse.Namespace) -> int:
-    from g7_openarm_optitrack.dataset import latest
+    from g7_openarm_optitrack.torque_log import latest
 
     paths = args.csv or [latest("sweep")]
-    analyze(paths, args.offset_joints, update_calibration=args.update_calibration)
+    try:
+        analyze(paths, args)
+    except ValueError as exc:
+        raise SystemExit(f"no fit: {exc}") from exc
     return 0
 
 
@@ -603,21 +628,31 @@ def _add_spec_args(p: argparse.ArgumentParser) -> None:
 
 
 def _add_analysis_args(p: argparse.ArgumentParser) -> None:
-    from g7_openarm_optitrack.calibration import DEFAULT_OFFSET_JOINTS
-
     def joints(value: str) -> tuple[int, ...]:
-        return () if value.lower() in ("", "none") else _parse_list(value)
+        if value.lower() in ("", "none"):
+            return ()
+        out = _parse_list(value)
+        if any(not 1 <= j <= 7 for j in out):
+            raise argparse.ArgumentTypeError("joints are numbered 1-7")
+        return out
 
     p.add_argument(
         "--offset-joints",
         type=joints,
-        default=DEFAULT_OFFSET_JOINTS,
-        help="joints whose zero offsets are fitted, 1-based (default 2,3,4,5,6; none: skip)",
+        default=(1, 2, 3, 4, 5, 6, 7),
+        help="joints whose zero offsets are fitted (default all; none: scale and friction only)",
     )
     p.add_argument(
-        "--update-calibration",
-        action="store_true",
-        help="also copy the fitted calibration to logs/optitrack/calibration.json",
+        "--bias", action="store_true", help="also fit a torque bias per joint (weakens the offsets)"
+    )
+    p.add_argument(
+        "--torque",
+        choices=("est", "cmd"),
+        default="est",
+        help="est: the motors' torque feedback (default); cmd: the torque rt/lowcmd asked for",
+    )
+    p.add_argument(
+        "--fit-hz", type=float, default=25.0, help="samples per second of sweep used (default 25)"
     )
 
 
@@ -630,31 +665,29 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, help="also write the poses the lowlevel would get")
     p.set_defaults(func=cmd_plan)
 
-    p = sub.add_parser("run", help="sweep the joints, record, analyse")
+    p = sub.add_parser("run", help="sweep the joints, record, fit")
     _add_spec_args(p)
     where = p.add_mutually_exclusive_group()
-    where.add_argument(
-        "--sim", action="store_true", help="MuJoCo instead of the robot (no recording)"
-    )
+    where.add_argument("--sim", action="store_true", help="MuJoCo instead of the robot")
     where.add_argument(
         "--remote-hardware",
         action="store_true",
         help="the hardware interface runs on Thor (scripts/real_robot.py); set G7_DDS_INTERFACE",
     )
-    p.add_argument("--no-optitrack", action="store_true", help="move without recording")
+    p.add_argument("--no-record", action="store_true", help="only move")
     p.add_argument("--stay", action="store_true", help="stay at the base pose at the end")
     p.add_argument("--yes", action="store_true", help="start without asking")
     p.add_argument("--no-analyze", action="store_true", help="only record")
-    p.add_argument("--opti-domain", type=int, help="override optitrack.domain_id")
-    p.add_argument("--opti-interface", help="override optitrack.interface")
-    p.add_argument("--topic-prefix", help="override optitrack.topic_prefix")
-    p.add_argument("--arrival-time", action="store_true", help="time OptiTrack frames by arrival")
-    p.add_argument("--hz", type=float, default=100.0, help="recording rate [Hz] (default 100)")
     _add_analysis_args(p)
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("analyze", help="analyse sweep recordings again")
-    p.add_argument("csv", nargs="*", type=Path, help="recordings (default: the newest *-sweep.csv)")
+    p = sub.add_parser("analyze", help="fit sweep recordings again")
+    p.add_argument(
+        "csv",
+        nargs="*",
+        type=Path,
+        help="recordings (default: the newest logs/joint_sweep/*-sweep.csv)",
+    )
     _add_analysis_args(p)
     p.set_defaults(func=cmd_analyze)
 
