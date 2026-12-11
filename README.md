@@ -229,6 +229,12 @@ It reads the mocap4ros2 driver's `/pose_stamped/<body>` topics directly (no rclp
 to `rt/lowstate`, and only listens. Rigid bodies and the driver's `ROS_DOMAIN_ID` are in
 `[optitrack]` of `config.toml`.
 
+`optitrack.py auto` does the whole calibration by itself. It starts the driver and its own
+controller, moves the arms through the calibration poses, fits the joint zero offsets, checks
+them on other poses with a live view, and reports what to correct. Only Thor's hardware
+interface needs to run. Try it first in simulation:
+`G7_DDS_INTERFACE=lo uv run scripts/optitrack.py auto --sim`.
+
 It runs on the controller computer, together with the OptiTrack driver. Thor runs
 the hardware as in [Real robot on two computers](#real-robot-on-two-computers), and
 the Motive PC streams to the controller computer over the same switch:
@@ -248,6 +254,8 @@ G7_DDS_INTERFACE=$NIC uv run scripts/real.py --remote-hardware
 
 # controller computer, terminal 3
 NIC=enx7cc2c65314b0
+G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py auto           # everything by itself (no terminal 2 needed)
+G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py dynamic --drive # the check poses again, live
 G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static --auto  # still poses (`pose next` in terminal 2): fit where the rigid bodies sit
 G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py dynamic        # live OptiTrack vs FK while the arms move
 uv run scripts/optitrack.py plot                                 # figures of the newest recording

@@ -1,12 +1,23 @@
 """Compare the arm TCPs measured by OptiTrack with forward kinematics.
 
+    auto     everything by itself: the arms move through the calibration poses,
+             the fit finds the joint zero offsets, a check run on other poses
+             shows the error with and without them, and a report lists what to
+             correct (only Thor's hardware interface needs to run)
     static   hold poses and capture them; fits where the rigid bodies sit
              (writes logs/optitrack/calibration.json)
     dynamic  record while the arms move, live plot of OptiTrack vs FK
+             (--drive: the arms move through the check poses by themselves)
     solve    fit the calibration again from recorded CSVs
     plot     figures of a recording (static or dynamic)
 
-Typical session (the robot and the OptiTrack driver already running):
+Automatic:
+
+    uv run scripts/optitrack.py auto             # calibrate, check, report
+    uv run scripts/optitrack.py dynamic --drive  # check the calibration again, live
+    G7_DDS_INTERFACE=lo uv run scripts/optitrack.py auto --sim   # try it in simulation
+
+By hand (the robot and the OptiTrack driver already running):
 
     uv run scripts/optitrack.py static     # 15-30 varied poses, then q
     uv run scripts/optitrack.py static --auto   # captures by itself (console: pose next)
@@ -79,6 +90,40 @@ def _add_stream_args(p: argparse.ArgumentParser) -> None:
         help="time OptiTrack frames by arrival instead of the driver's stamp",
     )
     p.add_argument("--hz", type=float, default=100.0, help="resample rate [Hz] (default 100)")
+
+
+def _add_robot_args(p: argparse.ArgumentParser) -> None:
+    """Options of the commands that move the arms themselves (auto, dynamic --drive)."""
+    p.add_argument(
+        "--check-poses",
+        type=Path,
+        help="poses of the check run, none used in the fit (default: optitrack_check_poses.toml "
+        "next to config.toml)",
+    )
+    p.add_argument(
+        "--sim",
+        action="store_true",
+        help="MuJoCo simulation with made-up OptiTrack (G7_DDS_INTERFACE=lo): try the whole "
+        "run without the robot",
+    )
+    p.add_argument(
+        "--no-driver", action="store_true", help="never start the OptiTrack driver by itself"
+    )
+    p.add_argument("--yes", action="store_true", help="start without asking")
+
+
+def _pose_files(args: argparse.Namespace) -> None:
+    from g7_openarm_lowlevel.poses import default_pose_file
+
+    from .auto import CHECK_POSE_FILE
+
+    if getattr(args, "poses", None) is None:
+        args.poses = default_pose_file()
+    if args.check_poses is None:
+        args.check_poses = default_pose_file().with_name(CHECK_POSE_FILE)
+    for path in (getattr(args, "poses", None), args.check_poses):
+        if not path.exists():
+            raise SystemExit(f"no pose file {path} (scripts/make_optitrack_poses.py makes one)")
 
 
 def _open_streams(args: argparse.Namespace):
@@ -229,6 +274,10 @@ def _load_calibration(path: Path | None, required: bool) -> Calibration | None:
     cal = Calibration.load(path)
     if cal.offset_joints:
         print("\n".join(cal.offset_lines()))
+    if cal.report:
+        from .live import corrections_text
+
+        print(corrections_text(cal))
     if not cal.joint_range:
         _range_from_sources(cal)
     return cal
@@ -250,17 +299,32 @@ def _range_from_sources(cal: Calibration) -> None:
 
 
 def cmd_dynamic(args: argparse.Namespace) -> None:
+    from .auto import load_baseline
     from .kinematics import TcpKinematics
     from .session import DynamicSession
     from .stream import Sampler
 
+    if args.drive:
+        from .auto import SIM_DIR, cmd_drive
+
+        _pose_files(args)
+        if args.sim and args.calib is None:  # the newest simulated calibration, not the real one
+            found = sorted(SIM_DIR.glob("*-auto.calib.json"), key=lambda p: p.stat().st_mtime)
+            if not found:
+                raise SystemExit(f"no simulated calibration in {SIM_DIR}: run auto --sim first")
+            args.calib = found[-1]
+        cmd_drive(args, _load_calibration(args.calib, required=True))
+        return
     cal = _load_calibration(args.calib, required=False)
     if cal is None:
         print("no calibration yet: the live plot shows the raw marker; run `static` first")
+    baseline = Calibration.load(args.baseline) if args.baseline else load_baseline(cal)
+    if baseline is not None:
+        print("the live plot also shows the error without the corrections")
     gui = _use_gui(args)
     streams, arms, _ = _open_streams(args)
     log = CsvLog(new_path("dynamic"))
-    session = DynamicSession(TcpKinematics(), arms, log, cal, args.window)
+    session = DynamicSession(TcpKinematics(), arms, log, cal, args.window, baseline=baseline)
     sampler = Sampler(streams, args.hz, session.on_sample)
     sampler.start()
     print(
@@ -507,6 +571,13 @@ def cmd_plot(args: argparse.Namespace) -> None:
     _report(rec, cal, show=args.show, out=args.out)
 
 
+def cmd_auto(args: argparse.Namespace) -> None:
+    from .auto import cmd_auto as run
+
+    _pose_files(args)
+    run(args)
+
+
 def _raise_keyboard_interrupt(*_: object) -> None:
     raise KeyboardInterrupt
 
@@ -532,7 +603,34 @@ def main(argv: list[str] | None = None) -> None:
     _add_stream_args(p)
     p.add_argument("--calib", type=Path, help=f"calibration (default: {DEFAULT_CALIBRATION})")
     p.add_argument("--window", type=float, default=10.0, help="live plot span [s]")
+    p.add_argument(
+        "--drive",
+        action="store_true",
+        help="move the arms through the check poses by itself (starts its own controller; "
+        "no real.py), then report with and without the corrections",
+    )
+    p.add_argument(
+        "--baseline",
+        type=Path,
+        help="calibration without the corrections, for the comparison (default: the one auto "
+        "saved with the calibration)",
+    )
+    _add_robot_args(p)
     p.set_defaults(func=cmd_dynamic)
+
+    p = sub.add_parser(
+        "auto",
+        help="the whole calibration by itself: move through the poses, capture, fit, check, report",
+    )
+    _add_stream_args(p)
+    p.add_argument(
+        "--poses",
+        type=Path,
+        help="calibration poses (default: optitrack_poses.toml next to config.toml)",
+    )
+    p.add_argument("--skip-check", action="store_true", help="no check run after the fit")
+    _add_robot_args(p)
+    p.set_defaults(func=cmd_auto)
 
     p = sub.add_parser("solve", help="fit the calibration from recordings")
     p.add_argument("csv", nargs="*", type=Path, help="recordings (default: newest static)")

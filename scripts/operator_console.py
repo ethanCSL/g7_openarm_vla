@@ -14,11 +14,12 @@ from g7_openarm_config.config import Topics
 from g7_openarm_utils.layout import LEFT_ARM_ENABLED, RIGHT_ARM_ENABLED
 
 HELP = (
-    "status | home | pose N|next|prev | source NAME | wbc start | hold (wbc stop) | help | quit"
+    "status | home | pose N|next|prev | poses FILE | source NAME | wbc start | hold (wbc stop) "
+    "| help | quit"
 )
 POSE_HELP = (
     "pose N | pose next | pose prev: step the arms through optitrack_poses.toml "
-    "(0 = initial_pos); hold stops a move at any time"
+    "(0 = initial_pos); poses FILE: use another pose list; hold stops a move at any time"
 )
 
 
@@ -147,6 +148,18 @@ class Console:
             raise RuntimeError("lowlevel did not acknowledge " + command)
         return self.pipe.recv()
 
+    def pose_info(self):
+        """(mode, dict): the lowlevel's pose stepper (file, count, state, goal, reached,
+        blocked, message, arrival_deg); the dict is empty before any pose list loaded."""
+        mode, info, *_ = self.request("pose_info")
+        return mode, info
+
+    def use_poses(self, path):
+        """Hold, then step through another pose list; returns an error text or ""."""
+        self.halt("new pose list")
+        _, _, _, error, _ = self.request("pose_file", str(path))
+        return error
+
     def halt(self, reason="operator hold"):
         self.posing = False
         mode, _, _, error, _ = self.request("hold", reason)
@@ -266,6 +279,9 @@ class Console:
                 self.posing = not error
             case ["pose"] if not self.base_only:
                 print(POSE_HELP)
+            case ["poses", path] if not self.base_only:
+                error = self.use_poses(path)
+                print(error or f"HOLD; pose N now steps through {path}")
             case ["wbc", "start"]:
                 if self.failure or not self.ready.is_set():
                     print(self.readiness())

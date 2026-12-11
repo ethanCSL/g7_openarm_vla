@@ -143,6 +143,97 @@ Run the driver and the arm launcher inside `tmux` so they keep running when the
 SSH connection drops. Without a display the tool switches to `--no-live` by
 itself and says so.
 
+## 0. Automatic: `auto` and `dynamic --drive`
+
+Start Motive and, on Thor, the hardware interface. On the controller PC, run
+only this. No `real.py` is needed, and the OptiTrack driver is started if no
+rigid body is heard:
+
+```bash
+G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/optitrack.py auto
+```
+
+It prints the plan and waits for Enter, then:
+
+1. **Checks** Thor's `rt/lowstate`, every rigid body, and that no other
+   controller sends `rt/lowcmd` (stop `real.py` first). Then it starts its own
+   controller, as `real.py --remote-hardware` would: lowlevel, MuJoCo view and
+   odom.
+2. **Calibration poses** (`optitrack_poses.toml`, about 8 min). The arms go to
+   `initial_pos`, then to every pose in the lowlevel's POSE mode. At each pose
+   the tool waits until the arms and markers are STILL for 1 s, then averages
+   0.5 s.
+   - A pose whose markers are not tracked for 5 s, or that is not still within
+     12 s, is skipped and listed.
+   - A move stopped by lost feedback is retried once `rt/lowstate` is back.
+   - A blocked joint stops the whole run.
+   - The base marker moving more than 3 mm stops the run.
+3. **Fit**: X, Y and the J2-J6 zero offsets. An arm keeps its offsets only if
+   they cut its held-out error (leave one pose out) by 10% or more compared
+   with every offset but its own. The shared base transform carries one arm's
+   error into the other, so the other arm's offsets are kept in that
+   comparison. An offset of at least 1 deg and 3 sigma (Jacobian or jackknife,
+   whichever is larger) is listed as a **correction**.
+4. **Check run** (`optitrack_check_poses.toml`, about 3 min, none of these
+   poses used in the fit). The arms move through them while every sample is
+   recorded. The live window shows the error with the corrections (red) and
+   without them (grey, dashed), the running RMS of both, and the corrections.
+   Then the arms go home.
+5. **Report**, in the terminal and in `logs/optitrack/<time>-auto-report.txt`
+   (and `.json`):
+   - what to correct, joint by joint
+   - the held-out errors with and without the offsets
+   - the check run's errors before and after
+   - skipped poses, stream stalls and untracked bodies
+   - joints that settle off their pose (gravity)
+
+   Figures: `_offsets.png`, `_poses.png`, `_check.png`.
+
+While the arms move, type these in the terminal:
+- `p` + Enter pauses (HOLD).
+- `c` + Enter continues.
+- `q` + Enter or Ctrl+C stops; the arms HOLD where they are.
+
+**Stay at the emergency stop.** The poses use the joints up to 5 deg from
+their limits, and the model has no table and no cables.
+
+The calibration, with the corrections and the path of the one without them,
+becomes `logs/optitrack/calibration.json`. Afterwards:
+
+```bash
+# the check run again, live: the arms move by themselves
+G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/optitrack.py dynamic --drive
+# or move them yourself (VR, real.py): the same window, with and without corrections
+G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/optitrack.py dynamic
+```
+
+To correct a joint in the hardware, use the report's line for it. It names
+`[hardware] <arm>_arm_offset[i]` in Thor's `config.toml`, its value now, and
+the new value. The hardware reports `q = direction * (raw + offset)`
+(damiao_can `Motor::get_position`, then `hardware_node`), so a correction of
+`d` is `offset += <arm>_arm_direction[i] * d`, in rad. After the change,
+restart `real_robot.py` and run `auto` again: the joint should come out below
+0.5 deg.
+
+The report's "where the motors stopped" lines are something else: how far
+each motor stopped from the commanded pose (gravity, friction, a weak joint
+near a straight elbow). The fit uses the measured angles, so nothing needs
+changing for them. A run that stops early (the report starts with `STOPPED:`)
+has no fit and no corrections.
+
+**Try it in simulation first.** With nothing else running on the controller,
+`--sim` runs the whole pipeline in MuJoCo, with OptiTrack made up from the
+simulated joints and known offsets: left J4 -6 deg, left J5 +2.5 deg, left J2
++1.5 deg, right none. The report should find them.
+
+```bash
+G7_DDS_INTERFACE=lo uv run scripts/optitrack.py auto --sim
+```
+
+The pose lists come from `scripts/make_optitrack_poses.py`
+(`--kind check` for the check list). Check them with
+`scripts/check_optitrack_poses.py <file>` after any edit.
+
 ## 1. Static: fit where the rigid bodies sit
 
 A rigid body's frame is wherever it was created in Motive, not on the URDF link.
@@ -182,16 +273,19 @@ whatever its shared error says.
 
 ### Stepping through the pose list
 
-`optitrack_poses.toml` (next to `config.toml`) holds 28 dual-arm joint poses
+`optitrack_poses.toml` (next to `config.toml`) holds 50 dual-arm joint poses
 made for fitting the joint zero offsets too ([section 4](#4-joint-zero-offsets)):
-every joint moves widely (J1 -46..44 deg, J2 6..68 with 9 poses of raised
-arms, J3 -12..42, J4 -118..-36, J5 and J7 about +-60, J6 about +-27), every
-joint stays 15 deg or more inside its lowlevel limit, any two poses turn each
-TCP by more than 10 deg about several axes, and the grippers do not move. The
-right arm mirrors the left except J3: the lowlevel limits J3 to [-29.8, 59.6]
-deg on both arms, so a mirrored J3 could only cover +-14.8 deg. The order keeps
-consecutive poses close; the joint moves are still large (up to about 60 deg),
-so a step takes several seconds. `scripts/make_optitrack_poses.py` made the
+every joint moves widely (J1 -64..115 deg, J2 -1..124 with 18 poses of raised
+arms, J3 -24..53, J4 -128..-11, J5 and J7 about +-83, J6 about +-38), every
+joint stays 5 deg or more inside its lowlevel limit (J4 within [-135, -10], J6
+within +-39.7; `g7_openarm_lowlevel/poses.py`), any two poses turn each TCP by
+more than 10 deg about several axes, and the grippers do not move. The right
+arm mirrors the left except J3: the lowlevel limits J3 to [-29.8, 59.6] deg on
+both arms, so a mirrored J3 could only cover +-24.8 deg. The order keeps
+consecutive poses close; the joint moves are still large (up to about 100 deg),
+so a step takes up to 9 s. `optitrack_check_poses.toml` holds 16 more poses,
+none near a calibration pose, for the check run of `auto` and `dynamic --drive`
+([section 0](#0-automatic-auto-and-dynamic---drive)). `scripts/make_optitrack_poses.py` made the
 list (its docstring says how); the earlier wrist-only list (22 poses near
 `initial_pos`, J1-J4 hardly moving) is kept as `optitrack_poses_narrow.toml`.
 The operator console steps the arms through them, **one command per step**;

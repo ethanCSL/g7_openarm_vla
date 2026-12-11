@@ -6,6 +6,11 @@ from typing import Any
 
 from g7_openarm_config import BaseConfig, DDSConfig
 
+DEFAULT_DRIVER_COMMAND = (
+    "source /opt/ros/humble/setup.bash && source ~/test/mocap_ws/install/setup.bash && "
+    "exec ros2 launch mocap_optitrack_driver optitrack2.launch.py"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class OptiTrackConfig(BaseConfig):
@@ -16,6 +21,9 @@ class OptiTrackConfig(BaseConfig):
     left_body: str
     right_body: str
     dds: DDSConfig
+    # `optitrack.py auto` starts the driver with this (bash, ROS_DOMAIN_ID set) when no
+    # rigid body is heard.
+    driver_command: str = DEFAULT_DRIVER_COMMAND
 
     def __post_init__(self) -> None:
         if type(self.domain_id) is not int or self.domain_id < 0:
@@ -74,4 +82,5 @@ class OptiTrackConfig(BaseConfig):
             left_body=section.get("left_body", "openarm_left"),
             right_body=section.get("right_body", "openarm_right"),
             dds=DDSConfig.from_mapping(data),
+            driver_command=str(section.get("driver_command", DEFAULT_DRIVER_COMMAND)),
         )

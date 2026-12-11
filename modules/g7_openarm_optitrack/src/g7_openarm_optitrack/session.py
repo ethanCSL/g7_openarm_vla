@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -328,10 +328,16 @@ class LivePoint:
     measured: dict[str, np.ndarray]  # arm -> (3,) OptiTrack TCP (calibrated) or raw marker
     pos_mm: dict[str, float]
     rot_deg: dict[str, float]
+    base_mm: dict[str, float] = field(default_factory=dict)  # error without the corrections
 
 
 class DynamicSession:
-    """Log every synchronised sample; keep a rolling window for the live plot."""
+    """Log every synchronised sample; keep a rolling window for the live plot.
+
+    With a ``baseline`` (the same recording's calibration without joint
+    offsets), every sample also gets the error without the corrections, and the
+    session keeps the running RMS of both.
+    """
 
     def __init__(
         self,
@@ -340,18 +346,22 @@ class DynamicSession:
         log: CsvLog,
         cal: Calibration | None,
         window_s: float,
+        baseline: Calibration | None = None,
     ) -> None:
         self.kin = kin
         self.arms = arms
         self.log = log
         self.cal = cal
+        self.baseline = baseline
         self.window_s = window_s
+        self.finished = False  # set by whoever drives the arms
         self._points: deque[LivePoint] = deque()
         self._lock = threading.Lock()
+        self._sums = {arm: [0, 0.0, 0.0] for arm in arms}  # n, sum sq corrected, baseline
 
     def on_sample(self, sample: Sample) -> None:
         self.log.write(sample)
-        fk, measured, pos_mm, rot_deg = {}, {}, {}, {}
+        fk, measured, pos_mm, rot_deg, base_mm = {}, {}, {}, {}, {}
         for arm in self.arms:
             calibrated = self.cal is not None and arm in self.cal.marker_in_tcp
             # FK at q + the calibration's joint offsets (zeros when it has none).
@@ -367,8 +377,17 @@ class DynamicSession:
             else:
                 measured[arm] = M[:3, 3]
                 pos_mm[arm] = rot_deg[arm] = float("nan")
-        point = LivePoint(sample.t, fk, measured, pos_mm, rot_deg)
+            if self.baseline is not None and arm in self.baseline.marker_in_tcp:
+                F0 = self.kin.tcp(arm, self.baseline.model_q(arm, sample.q[arm]))
+                base_mm[arm] = float(tcp_errors(self.baseline, arm, F0[None], M[None]).pos_mm[0])
+        point = LivePoint(sample.t, fk, measured, pos_mm, rot_deg, base_mm)
         with self._lock:
+            for arm in self.arms:
+                if np.isfinite(pos_mm[arm]):
+                    sums = self._sums[arm]
+                    sums[0] += 1
+                    sums[1] += pos_mm[arm] ** 2
+                    sums[2] += base_mm.get(arm, 0.0) ** 2
             self._points.append(point)
             while self._points and self._points[0].t < sample.t - self.window_s:
                 self._points.popleft()
@@ -376,3 +395,15 @@ class DynamicSession:
     def points(self) -> list[LivePoint]:
         with self._lock:
             return list(self._points)
+
+    def running_rms(self) -> dict[str, tuple[int, float, float | None]]:
+        """arm -> (samples, RMS with the corrections, RMS without or None) [mm]."""
+        with self._lock:
+            return {
+                arm: (
+                    n,
+                    float(np.sqrt(sq / n)) if n else float("nan"),
+                    float(np.sqrt(sq0 / n)) if n and self.baseline is not None else None,
+                )
+                for arm, (n, sq, sq0) in self._sums.items()
+            }

@@ -159,3 +159,87 @@ def plot_static(
     path = out_base.with_name(f"{out_base.name}_static.png")
     fig.savefig(path, dpi=120)
     return [path]
+
+
+STATUS_COLORS = {"correct": "#c92a2a", "uncertain": "#f08c00", "fine": "#adb5bd"}
+
+
+def plot_auto(fit, check_csv: str | None, out_base: Path) -> list[Path]:
+    """Figures of ``optitrack.py auto``: the offsets, every calibration pose's error
+    with and without them, and the check run's error over time."""
+    from .calibration import DEFAULT_OFFSET_JOINTS
+    from .dataset import load
+
+    paths = []
+    kin = TcpKinematics()
+    arms = tuple(fit.kept)
+
+    # 1. Offsets with their uncertainty.
+    fig = new_figure(False, figsize=(6 * len(arms), 4))
+    recs = {(r["arm"], r["joint"]): r for r in fit.recommendations}
+    for col, arm in enumerate(arms):
+        ax = fig.add_subplot(1, len(arms), col + 1)
+        joints = list(DEFAULT_OFFSET_JOINTS)
+        values = [recs.get((arm, j), {}).get("offset_deg", 0.0) for j in joints]
+        errs = [recs.get((arm, j), {}).get("std_deg", 0.0) for j in joints]
+        colors = [STATUS_COLORS[recs.get((arm, j), {}).get("status", "fine")] for j in joints]
+        ax.bar([f"J{j}" for j in joints], values, yerr=errs, color=colors, capsize=4)
+        ax.axhline(0.0, color="#495057", lw=0.8)
+        ax.set_ylabel("zero offset [deg] (true = reported + offset)")
+        kept = fit.kept.get(arm)
+        ax.set_title(f"{arm}: " + ("offsets kept" if kept else "offsets dropped (no help)"))
+        ax.grid(axis="y", alpha=0.3)
+    fig.suptitle("joint zero offsets: red = correct, orange = uncertain, grey = fine")
+    fig.tight_layout()
+    path = out_base.with_name(out_base.name + "_offsets.png")
+    fig.savefig(path, dpi=110)
+    paths.append(path)
+
+    # 2. Every calibration pose, with and without the offsets.
+    if fit.final.sources:
+        rec = load(Path(fit.final.sources[0]))
+        fig = new_figure(False, figsize=(10, 3.2 * len(arms)))
+        for row, arm in enumerate(arms):
+            ax = fig.add_subplot(len(arms), 1, row + 1)
+            marker = rec.marker_in_base_marker(arm)
+            idx = np.arange(1, len(rec) + 1)
+            for name, cal, color, shift in (
+                ("marker placement only", fit.plain, "#868e96", -0.2),
+                ("with offsets", fit.final, "#c92a2a", 0.2),
+            ):
+                e = tcp_errors(cal, arm, kin.tcp(arm, cal.model_q(arm, rec.q[arm])), marker)
+                ax.bar(idx + shift, e.pos_mm, width=0.4, color=color, label=name)
+            ax.set_ylabel(f"{arm} error [mm]")
+            ax.set_xlabel("calibration pose (captured)")
+            ax.legend(fontsize=8)
+            ax.grid(axis="y", alpha=0.3)
+        fig.tight_layout()
+        path = out_base.with_name(out_base.name + "_poses.png")
+        fig.savefig(path, dpi=110)
+        paths.append(path)
+
+    # 3. The check run over time.
+    if check_csv:
+        rec = load(Path(check_csv))
+        if len(rec) > 1:
+            t = rec.t - rec.t[0]
+            fig = new_figure(False, figsize=(10, 3.2 * len(arms)))
+            for row, arm in enumerate(arms):
+                ax = fig.add_subplot(len(arms), 1, row + 1)
+                marker = rec.marker_in_base_marker(arm)
+                for name, cal, style in (
+                    ("without corrections", fit.plain, {"color": "#868e96", "ls": "--"}),
+                    ("with corrections", fit.final, {"color": "#c92a2a"}),
+                ):
+                    e = tcp_errors(cal, arm, kin.tcp(arm, cal.model_q(arm, rec.q[arm])), marker)
+                    rms = float(np.sqrt(np.mean(e.pos_mm**2)))
+                    ax.plot(t, e.pos_mm, lw=1.0, label=f"{name} (rms {rms:.1f} mm)", **style)
+                ax.set_ylabel(f"{arm} error [mm]")
+                ax.set_xlabel("time [s] (check poses, not used in the fit)")
+                ax.legend(fontsize=8)
+                ax.grid(alpha=0.3)
+            fig.tight_layout()
+            path = out_base.with_name(out_base.name + "_check.png")
+            fig.savefig(path, dpi=110)
+            paths.append(path)
+    return paths

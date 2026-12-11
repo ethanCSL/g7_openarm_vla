@@ -11,8 +11,10 @@ convention (the one ``general.initial_pos`` uses)::
 
 Every joint must stay inside ``allowed_range()``: LIMIT_MARGIN_DEG inside the
 joint limits the lowlevel enforces, with the elbow (J4) and the wrist (J6)
-kept further from the ends where the motors have dropped off the CAN bus
-before. A file with any joint outside is refused as a whole. The range is a
+kept a little further from the ends where the motors have dropped off the CAN
+bus before (2026-12: widened from 15 deg / J4 [-125, -30] / J6 +-30 so the
+automatic OptiTrack calibration covers more of the workspace). A file with
+any joint outside is refused as a whole. The range is a
 box, so the straight joint-space path between two accepted poses stays inside
 it too.
 """
@@ -31,9 +33,9 @@ FloatArray = npt.NDArray[np.float64]
 
 POSE_FILE = "optitrack_poses.toml"
 JOINTS_PER_ARM = 7
-LIMIT_MARGIN_DEG = 15.0
-J4_RANGE_DEG = (-125.0, -30.0)  # elbow
-J6_MAX_DEG = 30.0  # wrist
+LIMIT_MARGIN_DEG = 5.0
+J4_RANGE_DEG = (-135.0, -10.0)  # elbow
+J6_MAX_DEG = 40.0  # wrist (the 5 deg margin already keeps it within +-39.7)
 
 
 def allowed_range() -> tuple[FloatArray, FloatArray]:

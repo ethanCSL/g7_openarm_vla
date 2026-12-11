@@ -109,11 +109,15 @@ class Calibration:
     created: str = ""
     # arm -> (7,) [rad]; FK at q_measured + offset (OFFSET_CONVENTION). Missing: 0.
     joint_offsets: dict[str, np.ndarray] = field(default_factory=dict)
-    offset_joints: tuple[int, ...] = ()  # 1-based joints solved for; () = no offsets fitted
+    offset_joints: tuple[int, ...] = ()  # 1-based joints solved for (any arm); () = none
+    # arm -> the joints solved for that arm (an arm may have none); empty: offset_joints
+    offset_joints_by_arm: dict[str, tuple[int, ...]] = field(default_factory=dict)
     offset_std: dict[str, np.ndarray] = field(default_factory=dict)  # arm -> (7,) [rad], NaN
     offset_fit: dict[str, Any] = field(default_factory=dict)  # conditioning, warnings
     joint_range: dict[str, np.ndarray] = field(default_factory=dict)  # arm -> (2, 7) min/max
     validation: dict[str, Any] = field(default_factory=dict)
+    # optitrack.py auto: corrections, which arms keep offsets, the baseline file, poses
+    report: dict[str, Any] = field(default_factory=dict)
 
     @property
     def arms(self) -> tuple[str, ...]:
@@ -148,6 +152,12 @@ class Calibration:
             lines.append(f"each arm fitted alone: {alone}")
         return lines
 
+    def joints_of(self, arm: str) -> tuple[int, ...]:
+        """The joints whose offsets were solved for this arm."""
+        if self.offset_joints_by_arm:
+            return tuple(self.offset_joints_by_arm.get(arm, ()))
+        return self.offset_joints
+
     def offset_lines(self) -> list[str]:
         if not self.offset_joints:
             return []
@@ -155,8 +165,9 @@ class Calibration:
         for arm in self.arms:
             d = np.degrees(self.offsets(arm))
             s = np.degrees(self.offset_std.get(arm, np.full(JOINTS_PER_ARM, np.nan)))
-            parts = [f"J{j} {d[j - 1]:+6.2f} +-{s[j - 1]:.2f}" for j in self.offset_joints]
-            lines.append(f"  {arm:>5}: " + "  ".join(parts))
+            joints = self.joints_of(arm)
+            parts = [f"J{j} {d[j - 1]:+6.2f} +-{s[j - 1]:.2f}" for j in joints]
+            lines.append(f"  {arm:>5}: " + ("  ".join(parts) if parts else "none (not fitted)"))
         return lines
 
     def save(self, path: Path) -> None:
@@ -184,6 +195,9 @@ class Calibration:
             "joint_offsets_deg": {arm: degrees(self.offsets(arm)) for arm in self.arms},
             "joint_offsets_convention": OFFSET_CONVENTION,
             "joint_offsets_estimated": list(self.offset_joints),
+            "joint_offsets_estimated_by_arm": {
+                arm: list(self.joints_of(arm)) for arm in self.arms
+            },
             "joint_offsets_std_deg": {arm: degrees(s) for arm, s in self.offset_std.items()},
             "joint_offsets_fit": self.offset_fit,
             "joint_range_deg": {
@@ -191,6 +205,7 @@ class Calibration:
                 for arm, r in self.joint_range.items()
             },
             "validation": self.validation,
+            "auto": self.report,
         }
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2) + "\n")
@@ -219,6 +234,9 @@ class Calibration:
                 for arm, v in data.get("joint_offsets_deg", {}).items()
             },
             offset_joints=tuple(data.get("joint_offsets_estimated", ())),
+            offset_joints_by_arm={
+                arm: tuple(v) for arm, v in data.get("joint_offsets_estimated_by_arm", {}).items()
+            },
             offset_std={
                 arm: radians(v) for arm, v in data.get("joint_offsets_std_deg", {}).items()
             },
@@ -228,6 +246,7 @@ class Calibration:
                 for arm, r in data.get("joint_range_deg", {}).items()
             },
             validation=data.get("validation", {}),
+            report=data.get("auto", {}) or {},
         )
 
     def measured_tcp(self, arm: str, marker_in_base_marker: np.ndarray) -> np.ndarray:
@@ -345,11 +364,29 @@ class _Problem:
     fk: dict[str, np.ndarray]
     marker: dict[str, np.ndarray]
     screws: dict[str, JointScrews] | None = None
-    offset_joints: tuple[int, ...] = ()
+    # 1-based joints whose offsets are free: the same for every arm, or per arm.
+    offset_joints: tuple[int, ...] | dict[str, tuple[int, ...]] = ()
+
+    def __post_init__(self) -> None:
+        if isinstance(self.offset_joints, dict):
+            joints = {a: tuple(sorted(set(self.offset_joints.get(a, ())))) for a in self.arms}
+        else:
+            joints = {a: tuple(sorted(set(self.offset_joints))) for a in self.arms}
+        self.joints = joints
+        self.slices: dict[str, slice] = {}
+        start = self.n_pose_params
+        for arm in self.arms:
+            self.slices[arm] = slice(start, start + len(joints[arm]))
+            start += len(joints[arm])
+        self.n_offsets = start - self.n_pose_params
 
     @property
     def n_pose_params(self) -> int:
         return 6 + 6 * len(self.arms)
+
+    @property
+    def all_joints(self) -> tuple[int, ...]:
+        return tuple(sorted({j for js in self.joints.values() for j in js}))
 
     def take(self, index: np.ndarray) -> _Problem:
         return _Problem(
@@ -370,18 +407,16 @@ class _Problem:
     ) -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]]:
         X = se3.from_rotvec(params[0:3], params[3:6])
         Y, D = {}, {}
-        n_off = len(self.offset_joints)
         for k, arm in enumerate(self.arms):
             p = params[6 + 6 * k : 12 + 6 * k]
             Y[arm] = se3.from_rotvec(p[:3], p[3:])
             d = np.zeros(JOINTS_PER_ARM)
-            start = self.n_pose_params + n_off * k
-            d[[j - 1 for j in self.offset_joints]] = params[start : start + n_off]
+            d[[j - 1 for j in self.joints[arm]]] = params[self.slices[arm]]
             D[arm] = d
         return X, Y, D
 
     def tcp(self, arm: str, offsets: np.ndarray) -> np.ndarray:
-        if not self.offset_joints:
+        if not self.joints[arm]:
             return self.fk[arm]
         assert self.screws is not None
         return self.screws[arm].turned(offsets)
@@ -406,9 +441,10 @@ class _Problem:
             marker_in_tcp=Y,
             created=datetime.now().isoformat(timespec="seconds"),
         )
-        if self.offset_joints:
+        if self.n_offsets:
             cal.joint_offsets = D
-            cal.offset_joints = self.offset_joints
+            cal.offset_joints = self.all_joints
+            cal.offset_joints_by_arm = dict(self.joints)
         cal.stats = {
             arm: tcp_errors(cal, arm, self.tcp(arm, D[arm]), self.marker[arm]).stats()
             for arm in self.arms
@@ -427,12 +463,12 @@ def _start(problem: _Problem) -> np.ndarray:
     return np.concatenate(
         [np.concatenate(se3.to_rotvec(X0))]
         + [np.concatenate(se3.to_rotvec(Y0[arm])) for arm in arms]
-        + [np.zeros(len(problem.offset_joints) * len(arms))]
+        + [np.zeros(problem.n_offsets)]
     )
 
 
 def _least_squares(problem: _Problem, x0: np.ndarray) -> np.ndarray:
-    n_off = len(problem.offset_joints) * len(problem.arms)
+    n_off = problem.n_offsets
     bound = np.radians(MAX_OFFSET_DEG)
     lower = np.concatenate([np.full(problem.n_pose_params, -np.inf), np.full(n_off, -bound)])
     upper = -lower
@@ -453,14 +489,15 @@ def _fit_params(problem: _Problem, start: np.ndarray | None = None) -> np.ndarra
     if start is not None:
         return _least_squares(problem, start)
     params = _least_squares(problem.without_offsets(), _start(problem.without_offsets()))
-    if not problem.offset_joints:
+    if not problem.n_offsets:
         return params
-    n_off = len(problem.offset_joints) * len(problem.arms)
-    return _least_squares(problem, np.concatenate([params, np.zeros(n_off)]))
+    return _least_squares(problem, np.concatenate([params, np.zeros(problem.n_offsets)]))
 
 
-def _uncertainty(problem: _Problem, params: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
-    """Standard deviation of every offset (arms x offset_joints) [rad] and conditioning.
+def _uncertainty(
+    problem: _Problem, params: np.ndarray
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Standard deviation of every offset (arm -> problem.joints[arm]) [rad] and conditioning.
 
     Gauss-Newton covariance sigma^2 (J^T W J)^-1 of the robust fit (W: the soft-L1
     weights at the solution, sigma^2 from the weighted residual), with J by central
@@ -500,7 +537,12 @@ def _uncertainty(problem: _Problem, params: np.ndarray) -> tuple[np.ndarray, dic
     d = np.sqrt(np.clip(np.diag(schur), 1e-300, None))
     eig = np.linalg.eigvalsh(schur / np.outer(d, d))
     left = np.sqrt(np.clip(np.diag(schur) / np.clip(np.diag(I_dd), 1e-300, None), 0.0, 1.0))
-    n_off = len(problem.offset_joints)
+    k0 = problem.n_pose_params
+
+    def of_arm(values: np.ndarray, arm: str) -> np.ndarray:
+        sl = problem.slices[arm]
+        return values[sl.start - k0 : sl.stop - k0]
+
     info_out = {
         "condition_number": round(float(s[0] / max(s[-1], 1e-300)), 1),
         "offset_condition_number": round(float(eig[-1] / max(eig[0], 1e-300)), 1),
@@ -508,13 +550,13 @@ def _uncertainty(problem: _Problem, params: np.ndarray) -> tuple[np.ndarray, dic
         "samples_per_arm": len(next(iter(problem.fk.values()))),
         "offset_signal_left": {
             arm: {
-                f"J{j}": round(float(left[k * n_off + i]), 3)
-                for i, j in enumerate(problem.offset_joints)
+                f"J{j}": round(float(v), 3)
+                for j, v in zip(problem.joints[arm], of_arm(left, arm), strict=True)
             }
-            for k, arm in enumerate(problem.arms)
+            for arm in problem.arms
         },
     }
-    return std.reshape(len(problem.arms), n_off), info_out
+    return {arm: of_arm(std, arm) for arm in problem.arms}, info_out
 
 
 def joint_range(q: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -539,7 +581,7 @@ def solve(
     fk: dict[str, np.ndarray],
     marker: dict[str, np.ndarray],
     screws: dict[str, JointScrews] | None = None,
-    offset_joints: tuple[int, ...] = (),
+    offset_joints: tuple[int, ...] | dict[str, tuple[int, ...]] = (),
     q: dict[str, np.ndarray] | None = None,
 ) -> Calibration:
     """Fit X and Y_a to FK TCP poses and OptiTrack marker poses, both (N, 4, 4) per arm.
@@ -551,8 +593,10 @@ def solve(
 
     ``offset_joints`` (1-based, e.g. DEFAULT_OFFSET_JOINTS) also fits those joints'
     zero offsets per arm (FK at q + offset, OFFSET_CONVENTION); it needs
-    ``screws`` (``TcpKinematics.screws`` of the same samples). ``q`` (recorded
-    joint angles) stores the calibrated joint range and checks the coverage.
+    ``screws`` (``TcpKinematics.screws`` of the same samples). A dict
+    (arm -> joints) fits each arm's own joints, e.g. none for an arm whose
+    offsets do not help. ``q`` (recorded joint angles) stores the calibrated
+    joint range and checks the coverage.
     """
     arms = tuple(arm for arm in fk if len(fk[arm]) > 0)
     if not arms:
@@ -562,27 +606,29 @@ def solve(
             raise CalibrationError(
                 f"{arm}: {len(fk[arm])} samples, need at least {MIN_SAMPLES} (10+ is better)"
             )
-    offset_joints = tuple(sorted(set(offset_joints)))
-    if offset_joints:
+    problem = _Problem(arms, fk, marker, screws, offset_joints)
+    if problem.n_offsets:
         if screws is None:
             raise CalibrationError("joint offsets need the joint screws of the samples")
-        if not all(1 <= j <= JOINTS_PER_ARM for j in offset_joints):
-            raise CalibrationError(f"offset joints must be 1..{JOINTS_PER_ARM}: {offset_joints}")
-    problem = _Problem(arms, fk, marker, screws, offset_joints)
+        if not all(1 <= j <= JOINTS_PER_ARM for j in problem.all_joints):
+            raise CalibrationError(
+                f"offset joints must be 1..{JOINTS_PER_ARM}: {problem.all_joints}"
+            )
     params = _fit_params(problem)
     cal = problem.calibration(params)
-    if offset_joints:
+    if problem.n_offsets:
         std, info = _uncertainty(problem, params)
-        warnings = (
-            coverage_warnings({arm: q[arm] for arm in arms}, offset_joints) if q is not None else []
-        )
+        warnings = []
+        if q is not None:
+            for arm in arms:
+                warnings += coverage_warnings({arm: q[arm]}, problem.joints[arm])
         bound = MAX_OFFSET_DEG - 0.05
-        for k, arm in enumerate(arms):
+        for arm in arms:
             full = np.full(JOINTS_PER_ARM, np.nan)
-            full[[j - 1 for j in offset_joints]] = std[k]
+            full[[j - 1 for j in problem.joints[arm]]] = std[arm]
             cal.offset_std[arm] = full
-            for i, j in enumerate(offset_joints):
-                d, s = np.degrees(cal.joint_offsets[arm][j - 1]), np.degrees(std[k, i])
+            for i, j in enumerate(problem.joints[arm]):
+                d, s = np.degrees(cal.joint_offsets[arm][j - 1]), np.degrees(std[arm][i])
                 if abs(d) >= bound:
                     warnings.append(f"{arm} J{j} offset {d:+.1f} deg sits at the bound: not usable")
                 if s > MAX_OFFSET_STD_DEG:
@@ -610,7 +656,7 @@ def _fit_alone(problem: _Problem, arm: str) -> ArmStats:
         {arm: problem.fk[arm]},
         {arm: problem.marker[arm]},
         None if problem.screws is None else {arm: problem.screws[arm]},
-        problem.offset_joints,
+        {arm: problem.joints[arm]},
     )
     return alone.calibration(_fit_params(alone)).stats[arm]
 
@@ -632,9 +678,10 @@ def cross_validate(
     marker: dict[str, np.ndarray],
     groups: np.ndarray,
     screws: dict[str, JointScrews] | None = None,
-    offset_joints: tuple[int, ...] = (),
+    offset_joints: tuple[int, ...] | dict[str, tuple[int, ...]] = (),
     max_groups_one_out: int = 40,
     folds: int = 10,
+    without_offsets: bool = True,
 ) -> dict[str, Any]:
     """Errors on samples the fit did not see, with and without the joint offsets.
 
@@ -644,7 +691,8 @@ def cross_validate(
     folds of interleaved groups. Every fold starts from the fit on all samples.
     With offsets, the fold-to-fold spread of the offsets gives a jackknife
     standard deviation that, unlike the Jacobian one, does not assume
-    independent samples.
+    independent samples. ``without_offsets=False`` skips the model without any
+    offsets (when only the one with them is needed).
     """
     arms = tuple(arm for arm in fk if len(fk[arm]) > 0)
     groups = np.asarray(groups)
@@ -657,9 +705,8 @@ def cross_validate(
     else:
         held_out = [labels[k::folds] for k in range(folds)]
         scheme = f"{folds} folds of interleaved groups ({len(labels)} groups)"
-    offset_joints = tuple(sorted(set(offset_joints)))
-    models = {"without_offsets": ()}
-    if offset_joints:
+    models: dict[str, Any] = {"without_offsets": ()} if without_offsets else {}
+    if _Problem(arms, fk, marker, screws, offset_joints).n_offsets:
         models["with_offsets"] = offset_joints
     out: dict[str, Any] = {"scheme": scheme, "groups": len(labels)}
     for name, joints in models.items():
@@ -676,7 +723,7 @@ def cross_validate(
             for arm, (p, r) in _fold_errors(problem, params, test).items():
                 pos[arm].append(p)
                 rot[arm].append(r)
-            if joints:
+            if problem.n_offsets:
                 fold_offsets.append(params[problem.n_pose_params :])
         result = {}
         for arm in arms:
@@ -687,14 +734,19 @@ def cross_validate(
                 "p95_mm": round(float(np.percentile(p, 95)), 2),
                 "rms_deg": round(float(np.sqrt(np.mean(r**2))), 3),
             }
-        if joints and len(fold_offsets) > 1:
+        if problem.n_offsets and len(fold_offsets) > 1:
             F = np.degrees(np.array(fold_offsets))
             g = len(F)
             jack = np.sqrt((g - 1) / g * np.sum((F - F.mean(axis=0)) ** 2, axis=0))
-            n_off = len(joints)
-            for k, arm in enumerate(arms):
+            k0 = problem.n_pose_params
+            for arm in arms:
+                sl = problem.slices[arm]
+                if not problem.joints[arm]:
+                    continue
+                spread = jack[sl.start - k0 : sl.stop - k0]
                 result[arm]["offset_jackknife_std_deg"] = {
-                    f"J{j}": round(float(jack[k * n_off + i]), 3) for i, j in enumerate(joints)
+                    f"J{j}": round(float(v), 3)
+                    for j, v in zip(problem.joints[arm], spread, strict=True)
                 }
         out[name] = result
     return out

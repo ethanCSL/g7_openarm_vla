@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
+import os
 import time
 from g7_openarm_idl.odom import Odom_default
 import mujoco
@@ -119,6 +121,21 @@ def load_hand_default_pose(qpos_index_register: IndexRegister | None = None) -> 
     return result
 
 
+# G7_MUJOCO_HEADLESS=1: run without the viewer window (e.g. the automatic
+# OptiTrack calibration in simulation over SSH, where there is no display).
+HEADLESS_ENV = "G7_MUJOCO_HEADLESS"
+
+
+class _NoViewer:
+    """Stands in for mujoco.viewer's passive handle: nothing is drawn."""
+
+    def lock(self):
+        return contextlib.nullcontext()
+
+    def sync(self, state_only: bool = False) -> None:
+        pass
+
+
 class MujocoNode:
     def __init__(
         self,
@@ -152,7 +169,10 @@ class MujocoNode:
         self.wbclowcmd: WBCLowCmd | None = None
 
         self.model, self.data = self.build_model()
-        self.viewer = mujoco.viewer.launch_passive(self.model, self.data)
+        if os.environ.get(HEADLESS_ENV):
+            self.viewer = _NoViewer()
+        else:
+            self.viewer = mujoco.viewer.launch_passive(self.model, self.data)
         self.left_target_mocap_id  = self.model.body_mocapid[self.model.body("left_target").id]
         self.right_target_mocap_id = self.model.body_mocapid[self.model.body("right_target").id]
         self.look_at_mocap_id = (

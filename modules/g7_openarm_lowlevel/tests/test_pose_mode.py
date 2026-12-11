@@ -43,11 +43,13 @@ def deg_entry(left, right):
 def test_allowed_range_keeps_margins_and_the_elbow_and_wrist_rules():
     lower, upper = np.degrees(allowed_range())
     for arm in (0, 7):
-        assert -125.0 <= lower[arm + 3] < -124.0  # J4: -125, or 15 deg inside the -139.8 limit
-        assert upper[arm + 3] == pytest.approx(-30.0)
-        assert upper[arm + 5] <= 30.0 and lower[arm + 5] >= -30.0  # J6
-        assert lower[arm + 1] == pytest.approx(np.degrees(-0.17) + 15.0)  # J2: 15 deg margin
-        assert lower[arm + 2] == pytest.approx(np.degrees(-0.52) + 15.0)  # J3: lowlevel limit
+        # J4: -135, or 5 deg inside the -139.8 limit, whichever is narrower
+        assert lower[arm + 3] == pytest.approx(max(-135.0, np.degrees(-2.44) + 5.0))
+        assert upper[arm + 3] == pytest.approx(-10.0)
+        assert upper[arm + 5] <= 40.0 and lower[arm + 5] >= -40.0  # J6
+        assert upper[arm + 5] <= np.degrees(0.78) - 5.0 + 1e-9  # and 5 deg inside its limit
+        assert lower[arm + 1] == pytest.approx(np.degrees(-0.17) + 5.0)  # J2: 5 deg margin
+        assert lower[arm + 2] == pytest.approx(np.degrees(-0.52) + 5.0)  # J3: lowlevel limit
 
 
 def test_parse_poses_reads_degrees_in_arm_joint_order():
@@ -60,7 +62,7 @@ def test_parse_poses_reads_degrees_in_arm_joint_order():
 
 @pytest.mark.parametrize(
     ("joint", "value", "name"),
-    [(3, -130.0, "L4"), (5, 35.0, "L6"), (1, 0.0, "L2"), (6, 80.0, "L7")],
+    [(3, -137.0, "L4"), (5, 41.0, "L6"), (1, -6.0, "L2"), (6, 87.0, "L7")],
 )
 def test_parse_poses_refuses_a_joint_outside_the_allowed_range(joint, value, name):
     left = [-10.0, 12, 2, -115, 15, 0, -45]
@@ -96,8 +98,11 @@ def test_range_errors_flags_non_finite():
 
 def test_shipped_pose_file_loads():
     poses = load_poses(REPO / "optitrack_poses.toml")
-    assert 25 <= len(poses) <= 30
+    assert 25 <= len(poses) <= 60
     assert not range_errors(poses)
+    check = load_poses(REPO / "optitrack_check_poses.toml")  # optitrack.py auto's check run
+    assert 8 <= len(check) <= 30
+    assert not range_errors(check)
 
 
 # -- config ------------------------------------------------------------------

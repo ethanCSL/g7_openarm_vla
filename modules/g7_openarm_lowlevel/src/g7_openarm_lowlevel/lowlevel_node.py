@@ -1,6 +1,7 @@
 import threading
 import time
 from multiprocessing.connection import Connection
+from pathlib import Path
 
 import numpy as np
 from unitree_sdk2py.idl.default import (
@@ -43,8 +44,11 @@ class LowLevelNode:
         self.generation = 0
         self.latest_wbc: tuple[int, float, WBCLowCmd] | None = None
         self.hold_cmd = WBCLowCmd_default()
-        # The console's `pose` commands (pose_mode.py); the pose file loads on first use.
+        # The console's `pose` commands (pose_mode.py); the pose file loads on first use,
+        # or on a `pose_file` request.
         self.pose_stepper: PoseStepper | None = None
+        self.pose_file: Path | None = None
+        self._reply_pose_info = False  # reply with the pose stepper's state (pose_info)
 
         self.lowcmd_pub = build_pub(Topics.lowcmd, HGLowCmd_)
         self.lowstate_sub = build_sub(Topics.lowstate, HGLowState_, self.lowstate_handle)
@@ -127,6 +131,12 @@ class LowLevelNode:
             self._hold(argument or "operator hold")
         elif command == "status":
             pass
+        elif command == "pose_info":
+            # Reply: the pose stepper's state (a dict) in place of the reason text, taken
+            # after this tick's command, so it agrees with the mode sent with it.
+            self._reply_pose_info = True
+        elif command == "pose_file":
+            return self._load_pose_file(argument)
         elif not ready:
             return "waiting for fresh feedback"
         elif command == "start":
@@ -158,18 +168,33 @@ class LowLevelNode:
             self.pose_stepper.moved_elsewhere()
             self._print_pose_events()
 
+    def _pose_info(self) -> dict:
+        info = {} if self.pose_stepper is None else self.pose_stepper.info()
+        info["file"] = None if self.pose_file is None else str(self.pose_file)
+        return info
+
+    def _load_pose_file(self, path) -> str:
+        """Use another pose list (its joints checked like the default file's)."""
+        if self.mode == "POSE":
+            return "a pose move is running; hold first"
+        path = Path(path) if path else default_pose_file()
+        try:
+            poses = load_poses(path)
+        except (OSError, ValueError) as exc:
+            return f"cannot use {path}: {exc}"
+        self.pose_stepper = PoseStepper(poses, initial_arm_positions(), config.pose_max_speed)
+        self.pose_file = path
+        print(
+            f"lowlevel: {len(poses)} poses from {path}, {config.pose_max_speed} rad/s",
+            flush=True,
+        )
+        return ""
+
     def _start_pose(self, target):
         if self.pose_stepper is None:
-            path = default_pose_file()
-            try:
-                poses = load_poses(path)
-            except (OSError, ValueError) as exc:
-                return f"cannot use {path}: {exc}"
-            self.pose_stepper = PoseStepper(poses, initial_arm_positions(), config.pose_max_speed)
-            print(
-                f"lowlevel: {len(poses)} poses from {path}, {config.pose_max_speed} rad/s",
-                flush=True,
-            )
+            error = self._load_pose_file(None)
+            if error:
+                return error
         if self.mode == "POSE":
             self._hold("new pose command")
         error = self.pose_stepper.go(target, self.controller.reference_generator.q_ref)
@@ -277,7 +302,9 @@ class LowLevelNode:
             self._write_command(lowstate, odom, now)
         if replying:
             age = None if self.latest_wbc is None else max(0.0, now - self.latest_wbc[1])
-            self.operator.send((self.mode, self.reason, age, error, ready))
+            reason = self._pose_info() if self._reply_pose_info else self.reason
+            self._reply_pose_info = False
+            self.operator.send((self.mode, reason, age, error, ready))
 
     def _write_command(self, lowstate, odom, now):
         if self.start_time is None:

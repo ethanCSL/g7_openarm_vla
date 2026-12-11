@@ -1,6 +1,6 @@
 """Check optitrack_poses.toml before the arms go there (no robot, no DDS needed).
 
-    uv run scripts/check_optitrack_poses.py [poses.toml] [--rules wide|narrow]
+    uv run scripts/check_optitrack_poses.py [poses.toml] [--rules wide|narrow|check]
 
 - every joint inside the lowlevel's allowed range (the lowlevel refuses the
   file otherwise) and at least LIMIT_MARGIN_DEG from its joint limit; the range
@@ -14,9 +14,11 @@
   axes, TCP distance from initial_pos, the range each joint covers, and whether
   calibration.solve fits these poses (with --rules wide: also the joint offsets)
 
-Rules: `wide` (optitrack_poses.toml, for solve --joint-offsets) or `narrow`
-(optitrack_poses_narrow.toml, the wrist-only list); by default `narrow` for a
-file named *_narrow.toml, else `wide`. Exits with 1 when a rule is broken.
+Rules: `wide` (optitrack_poses.toml, for solve --joint-offsets), `narrow`
+(optitrack_poses_narrow.toml, the wrist-only list) or `check`
+(optitrack_check_poses.toml, the check run of optitrack.py auto); by default
+from the file name (*_narrow.toml, *_check_poses.toml, else `wide`). Exits with
+1 when a rule is broken.
 """
 
 from __future__ import annotations
@@ -99,7 +101,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rules", choices=sorted(RULES), help="default: from the file name")
     args = parser.parse_args(argv)
     path = args.poses or default_pose_file()
-    rules = RULES[args.rules or ("narrow" if path.stem.endswith("_narrow") else "wide")]
+    default = "narrow" if path.stem.endswith("_narrow") else "wide"
+    if path.stem.endswith("_check_poses"):
+        default = "check"
+    rules = RULES[args.rules or default]
     problems: list[str] = []
     try:
         poses = load_poses(path)

@@ -48,9 +48,10 @@ class Sample:
         return row
 
 
-def new_path(kind: str) -> Path:
+def new_path(kind: str, directory: Path = LOG_DIR) -> Path:
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    return LOG_DIR / f"{timestamp}-{kind}.csv"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / f"{timestamp}-{kind}.csv"
 
 
 class CsvLog:

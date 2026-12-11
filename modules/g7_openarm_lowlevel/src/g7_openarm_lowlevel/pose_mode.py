@@ -70,6 +70,8 @@ class PoseStepper:
         self.goal: int | None = None  # pose of the current or interrupted move
         self.message = ""  # why the last move ended
         self.blocked = False  # the last move ended on a lagging joint
+        # How the last reached pose was arrived at: measured - target [deg] (14,).
+        self.arrival: list[float] | None = None
         self.events: deque[str] = deque()  # log lines for the lowlevel's output
         self._move: InitialPoseSequencer | None = None
         self._move_start: float | None = None
@@ -112,6 +114,7 @@ class PoseStepper:
         self.state = PoseState.MOVING
         self.message = ""
         self.blocked = False
+        self.arrival = None
         largest = np.max(np.where(ACTIVE_ARM_MASK, np.abs(self._move.goal - q_from), 0.0))
         self.events.append(
             f"moving to {self.name(index)} over {self._move.duration:.1f} s "
@@ -180,6 +183,7 @@ class PoseStepper:
         joint, off = _worst_joint(q - move.goal)
         if settled:
             self.reached = self.goal
+            self.arrival = [round(float(v), 3) for v in np.degrees(q - move.goal)]
             warning = (
                 f", more than {np.degrees(ARRIVE_TOLERANCE):.0f}"
                 if np.radians(off) > ARRIVE_TOLERANCE
@@ -197,6 +201,18 @@ class PoseStepper:
             )
             return np.zeros(14)
         return dq
+
+    def info(self) -> dict:
+        """Plain-data state for the console (and the automatic OptiTrack calibration)."""
+        return {
+            "count": self.count,
+            "state": self.state.value,
+            "goal": self.goal,
+            "reached": self.reached,
+            "blocked": self.blocked,
+            "message": self.message,
+            "arrival_deg": self.arrival,
+        }
 
     def progress(self, now: float) -> str:
         if self.state is not PoseState.MOVING or self._move is None:

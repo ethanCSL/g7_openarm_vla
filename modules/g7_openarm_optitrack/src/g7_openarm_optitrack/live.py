@@ -184,10 +184,39 @@ class StaticView:
         self.plt.show()
 
 
+def corrections_text(cal) -> str:
+    """One line per joint to correct (optitrack.py auto), or the offsets used."""
+    if cal is None:
+        return "no calibration"
+    report = getattr(cal, "report", None) or {}
+    recs = [r for r in report.get("recommendations", []) if r["status"] != "fine"]
+    kept = report.get("offsets_kept", {})
+    if report:
+        parts = [
+            f"{r['arm']} J{r['joint']} {r['offset_deg']:+.1f} deg "
+            + ("CORRECT" if r["status"] == "correct" else "(uncertain)")
+            for r in recs
+        ]
+        dropped = [arm for arm, keep in kept.items() if not keep]
+        text = "to correct: " + ("; ".join(parts) if parts else "nothing")
+        if dropped:
+            text += f"   (no offsets for: {', '.join(dropped)})"
+        return text
+    if cal.offset_joints:
+        return "offsets used: " + "  ".join(line.strip() for line in cal.offset_lines()[1:])
+    return "calibration without joint offsets"
+
+
 class DynamicView:
-    def __init__(self, session: DynamicSession, streams: LiveStreams) -> None:
+    def __init__(
+        self,
+        session: DynamicSession,
+        streams: LiveStreams,
+        status: Callable[[], str] | None = None,
+    ) -> None:
         self.session = session
         self.streams = streams
+        self.status = status
         plt = self.plt = _pyplot()
         arms = session.arms
         self.fig, axs = plt.subplots(
@@ -211,7 +240,13 @@ class DynamicView:
             )
             axs[0, col].legend(loc="upper left", fontsize=8)
             ax = axs[3, col]
-            (lines["pos"],) = ax.plot([], [], color="#c92a2a", lw=1.2)
+            if session.baseline is not None:
+                (lines["base"],) = ax.plot(
+                    [], [], color="#868e96", lw=1.0, ls="--", label="without corrections"
+                )
+            (lines["pos"],) = ax.plot([], [], color="#c92a2a", lw=1.2, label="with corrections")
+            if session.baseline is not None:
+                ax.legend(loc="upper left", fontsize=8)
             ax.set_ylabel("position error [mm]", color="#c92a2a")
             ax.set_xlabel("time [s]")
             ax.grid(alpha=0.3)
@@ -221,13 +256,24 @@ class DynamicView:
             lines["axes"] = [axs[k, col] for k in range(4)] + [ax2]
             self.lines[arm] = lines
         self.title = self.fig.suptitle("", family="monospace", fontsize=9)
-        self.fig.tight_layout(rect=(0, 0, 1, 0.95))
+        self.footer = self.fig.text(
+            0.01, 0.01, corrections_text(session.cal), family="monospace", fontsize=9,
+            color="#c92a2a",
+        )
+        self.fig.tight_layout(rect=(0, 0.03, 1, 0.93))
 
     def _update(self, _frame) -> None:
         points = self.session.points()
+        rms = "  ".join(
+            f"{arm} {c:.1f} mm" + (f" (without corrections {b:.1f})" if b is not None else "")
+            for arm, (n, c, b) in self.session.running_rms().items()
+            if n
+        )
+        status = f"{self.status()}\n" if self.status is not None else ""
         self.title.set_text(
-            f"{self.streams.status_line()}\n"
-            f"recording {self.session.log.path} ({self.session.log.rows} samples) - q: stop"
+            f"{status}{self.streams.status_line()}\n"
+            f"recording {self.session.log.path} ({self.session.log.rows} samples) - q: stop\n"
+            f"RMS so far: {rms or '-'}"
         )
         if len(points) < 2:
             return
@@ -240,6 +286,8 @@ class DynamicView:
                 lines[f"m{axis}"].set_data(t, meas[:, k])
                 lines[f"f{axis}"].set_data(t, fk[:, k])
             lines["pos"].set_data(t, [p.pos_mm[arm] for p in points])
+            if "base" in lines:
+                lines["base"].set_data(t, [p.base_mm.get(arm, np.nan) for p in points])
             lines["rot"].set_data(t, [p.rot_deg[arm] for p in points])
             for ax in lines["axes"]:
                 ax.relim()

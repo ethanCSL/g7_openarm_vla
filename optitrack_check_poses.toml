@@ -1,0 +1,84 @@
+# Dual-arm joint poses for the CHECK run of `optitrack.py auto` and
+# `optitrack.py dynamic --drive`: none of them is in optitrack_poses.toml, so
+# the check shows the calibration's error on poses the fit did not see. Made by
+# scripts/make_optitrack_poses.py --kind check --seed 2; hand edits are
+# fine, then check.
+# Joint angles in degrees, J1..J7, in the convention of general.initial_pos.
+#
+# Rules (the lowlevel refuses a file that breaks the first one):
+#   - every joint inside g7_openarm_lowlevel/poses.py allowed_range: 5 deg or more
+#     inside the lowlevel's limits, J4 within [-135, -10], J6 within +-39.7 deg
+#   - right = mirror of left (J1, J2, J4, J7 equal; J5, J6 negated), EXCEPT J3:
+#     the lowlevel limits J3 to [-29.8, 59.6] on both arms (allowed [-24.8, 54.6]),
+#     so each arm takes its own J3 to cover that range
+#   - any two poses turn each TCP by more than 10 deg, about several axes;
+#     consecutive poses move some joint by 8 deg or more (static --auto needs > 5)
+#   - MuJoCo self-collision clearance at every pose and on the straight path
+#     between any two poses and initial_pos; no hand lower than the narrow
+#     list's lowest hand (the model has no table: confirm in sim / by eye)
+#   - the list covers J1, J2 (several poses above 45 deg), J3, J4, J5, J6, J7 widely
+# Check after any edit: uv run scripts/check_optitrack_poses.py
+
+[[pose]] # 1:
+left  = [    50.6,    10.0,   -15.0,  -126.7,    71.7,    38.4,   -77.2 ]
+right = [    50.6,    10.0,    19.0,  -126.7,   -71.7,   -38.4,   -77.2 ]
+
+[[pose]] # 2:
+left  = [    56.8,     5.4,   -21.5,  -133.1,    56.8,   -20.9,   -58.5 ]
+right = [    56.8,     5.4,    12.6,  -133.1,   -56.8,    20.9,   -58.5 ]
+
+[[pose]] # 3: arms raised
+left  = [    39.1,    75.5,    52.3,  -131.5,   -13.8,   -39.0,   -48.9 ]
+right = [    39.1,    75.5,    21.4,  -131.5,    13.8,    39.0,   -48.9 ]
+
+[[pose]] # 4: arms raised
+left  = [    20.5,   115.5,    49.9,  -128.3,    -2.6,    18.4,   -35.9 ]
+right = [    20.5,   115.5,    32.1,  -128.3,     2.6,   -18.4,   -35.9 ]
+
+[[pose]] # 5: arms raised
+left  = [   -42.5,   111.4,   -22.5,  -133.6,    -6.0,     1.3,   -48.8 ]
+right = [   -42.5,   111.4,    18.4,  -133.6,     6.0,    -1.3,   -48.8 ]
+
+[[pose]] # 6: arms raised
+left  = [     4.3,   120.7,    44.2,   -38.7,   -44.1,    -2.3,    -9.0 ]
+right = [     4.3,   120.7,    51.7,   -38.7,    44.1,     2.3,    -9.0 ]
+
+[[pose]] # 7: arms raised
+left  = [   -64.7,   103.0,     3.1,   -20.5,    21.5,     4.3,   -10.3 ]
+right = [   -64.7,   103.0,    29.7,   -20.5,   -21.5,    -4.3,   -10.3 ]
+
+[[pose]] # 8: arms raised
+left  = [   -37.7,    81.6,   -20.3,  -116.0,    53.5,    33.9,    76.8 ]
+right = [   -37.7,    81.6,    45.6,  -116.0,   -53.5,   -33.9,    76.8 ]
+
+[[pose]] # 9:
+left  = [    79.6,    23.9,   -10.0,   -11.0,    80.6,    -4.5,    -6.2 ]
+right = [    79.6,    23.9,    25.5,   -11.0,   -80.6,     4.5,    -6.2 ]
+
+[[pose]] # 10: arms raised
+left  = [    65.5,    62.4,    42.4,   -24.4,    19.2,     8.4,   -78.1 ]
+right = [    65.5,    62.4,    -7.7,   -24.4,   -19.2,    -8.4,   -78.1 ]
+
+[[pose]] # 11: arms raised
+left  = [    97.3,    52.5,    51.7,   -24.3,    -6.6,    -8.3,     3.8 ]
+right = [    97.3,    52.5,    51.3,   -24.3,     6.6,     8.3,     3.8 ]
+
+[[pose]] # 12: arms raised
+left  = [    94.8,    64.4,    50.9,   -19.5,    -7.7,    32.6,    60.3 ]
+right = [    94.8,    64.4,    -9.9,   -19.5,     7.7,   -32.6,    60.3 ]
+
+[[pose]] # 13:
+left  = [   116.4,    25.5,   -21.4,   -43.2,   -82.0,   -28.5,    57.7 ]
+right = [   116.4,    25.5,   -12.5,   -43.2,    82.0,    28.5,    57.7 ]
+
+[[pose]] # 14:
+left  = [    47.2,    -1.5,    -7.1,  -103.6,   -84.0,   -32.8,    48.3 ]
+right = [    47.2,    -1.5,    50.9,  -103.6,    84.0,    32.8,    48.3 ]
+
+[[pose]] # 15: arms raised
+left  = [    94.0,    63.8,   -19.2,   -36.6,   -71.8,    34.8,   -59.2 ]
+right = [    94.0,    63.8,    21.8,   -36.6,    71.8,   -34.8,   -59.2 ]
+
+[[pose]] # 16:
+left  = [    88.9,    38.5,   -21.2,   -27.4,   -66.1,   -28.6,   -82.3 ]
+right = [    88.9,    38.5,    26.4,   -27.4,    66.1,    28.6,   -82.3 ]

@@ -51,7 +51,7 @@ NARROW = Rules(
 # The wide list (optitrack_poses.toml), for joint offsets: every joint moves widely.
 WIDE = Rules(
     name="wide",
-    count=(25, 30),
+    count=(25, 60),
     step_rotation_deg=None,
     min_pair_deg=10.0,
     max_offset_m=None,
@@ -63,7 +63,18 @@ WIDE = Rules(
     min_raised=3,
     offsets=True,
 )
-RULES = {r.name: r for r in (NARROW, WIDE)}
+# The check poses (optitrack_check_poses.toml) of `optitrack.py auto`: no fit of
+# their own, only safe and varied.
+CHECK = Rules(
+    name="check",
+    count=(8, 30),
+    step_rotation_deg=None,
+    min_pair_deg=10.0,
+    max_offset_m=None,
+    min_step_joint_deg=8.0,
+    min_axis_span_deg=20.0,
+)
+RULES = {r.name: r for r in (NARROW, WIDE, CHECK)}
 
 # Kept for scripts that import them: the narrow list's rules.
 STEP_ROTATION_DEG = (20.0, 45.0)

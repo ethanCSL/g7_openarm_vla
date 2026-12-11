@@ -1,12 +1,17 @@
 """Generate a wide OptiTrack calibration pose list (no robot, no DDS needed).
 
-    uv run scripts/make_optitrack_poses.py [--out optitrack_poses.toml] [--count 28]
+    uv run scripts/make_optitrack_poses.py                 # optitrack_poses.toml (50 poses)
+    uv run scripts/make_optitrack_poses.py --kind check    # optitrack_check_poses.toml (16)
+
+``--kind check`` makes the poses of `optitrack.py auto`'s check run: spread as
+far apart as the rules allow (no variance criterion) and more than MIN_PAIR_DEG
+from every calibration pose (--avoid), so the check sees poses the fit did not.
 
 What it does, all offline:
 1. draws random dual-arm poses in DESIGN_LO..DESIGN_HI (inside the lowlevel's
    allowed_range); the right arm mirrors the left (J1, J2, J4, J7 equal, J5, J6
    negated) except J3, which each arm takes on its own: the lowlevel allows J3
-   only in [-14.8, 44.6] deg on both arms, so a mirrored J3 could cover only +-14.8
+   only in [-24.8, 54.6] deg on both arms, so a mirrored J3 could cover only +-24.8
 2. keeps the poses with generous MuJoCo self-collision clearance (POSE_CLEARANCE),
    the TCP in front of the chest, and (the model has no table) no hand lower than
    the narrow list's lowest hand or, near table height, further forward than its
@@ -42,17 +47,21 @@ from g7_openarm_optitrack.calibration import DEFAULT_OFFSET_JOINTS, ROT_WEIGHT_M
 from g7_openarm_optitrack.kinematics import TcpKinematics
 
 # Design box of the left arm [deg], J1..J7 (right J3 uses the same J3 range).
-DESIGN_LO = np.array([-50.0, 6.0, -13.0, -122.0, -62.0, -28.0, -62.0])
-DESIGN_HI = np.array([45.0, 68.0, 42.0, -36.0, 62.0, 28.0, 62.0])
+# Widened 2026-12 to about 5 deg inside the lowlevel's limits (poses.allowed_range).
+DESIGN_LO = np.array([-70.0, -4.0, -24.0, -134.0, -84.0, -39.0, -84.0])
+DESIGN_HI = np.array([120.0, 125.0, 54.0, -11.0, 84.0, 39.0, 84.0])
 MIRROR = np.array([1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0])  # J3 is replaced per arm
 RAISED_J2_DEG = 45.0
-MIN_RAISED, MAX_RAISED = 5, 9  # poses with the arms raised
+MIN_RAISED, MAX_RAISED = 8, 18  # poses with the arms raised
 # Greedy fill: among the candidates whose predicted offset variance is within this
 # share of the best one, take the one farthest (in joint space) from the poses
 # already picked, so the list does not pile up at the extremes the variance favours.
 NEAR_BEST = 0.03
 # (column, value [deg]) seeded besides the range ends: columns 0..6 left J1..J7.
-INTERIOR_TARGETS = [(3, -80.0), (3, -80.0), (3, -65.0), (0, -25.0), (0, -25.0), (0, 0.0), (1, 30.0)]
+INTERIOR_TARGETS = [
+    (3, -100.0), (3, -70.0), (3, -40.0), (0, -25.0), (0, 20.0), (0, 60.0),
+    (1, 30.0), (1, 90.0), (4, 0.0), (6, 0.0),
+]
 MIN_PAIR_DEG = 12.0  # TCP rotation between any two poses (the rule is > 10)
 MIN_STEP_JOINT_DEG = 8.0
 # Clearances [m] by pair group: generous at the poses (marker trees and cables are
@@ -142,8 +151,14 @@ def offset_variance(info: np.ndarray, n_pose: int) -> np.ndarray:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--out", type=Path, default=Path("optitrack_poses.toml"))
-    parser.add_argument("--count", type=int, default=28)
+    parser.add_argument("--kind", choices=("calibration", "check"), default="calibration")
+    parser.add_argument("--out", type=Path, help="default: optitrack_poses.toml / _check_poses")
+    parser.add_argument("--count", type=int, help="default: 50 calibration, 16 check poses")
+    parser.add_argument(
+        "--avoid",
+        type=Path,
+        help="check: stay more than MIN_PAIR_DEG from these poses (default: optitrack_poses.toml)",
+    )
     parser.add_argument("--candidates", type=int, default=30000)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument(
@@ -159,6 +174,13 @@ def main(argv: list[str] | None = None) -> int:
         help="read only: X and Y for the predicted offset variances",
     )
     args = parser.parse_args(argv)
+    check = args.kind == "check"
+    args.out = args.out or Path("optitrack_check_poses.toml" if check else "optitrack_poses.toml")
+    args.count = args.count or (16 if check else 50)
+    if check and args.avoid is None:
+        args.avoid = Path("optitrack_poses.toml")
+    if check and args.seed == 1:
+        args.seed = 2
     rng = np.random.default_rng(args.seed)
     kin = TcpKinematics()
     scene = Scene()
@@ -212,9 +234,18 @@ def main(argv: list[str] | None = None) -> int:
     n_pose = 18
     info_of = np.einsum("nrp,nrq->npq", J, J)
 
+    avoid_R = {"left": np.zeros((0, 3, 3)), "right": np.zeros((0, 3, 3))}
+    if args.avoid is not None:
+        avoid = np.degrees(load_poses(args.avoid))
+        avoid_R = {
+            arm: kin.tcp(arm, np.radians(avoid[:, 7 * k : 7 * k + 7]))[:, :3, :3]
+            for k, arm in enumerate(("left", "right"))
+        }
+        print(f"{args.avoid}: {len(avoid)} poses to stay away from")
+
     def rotation_ok(i: int, chosen: list[int]) -> bool:
         for arm in ("left", "right"):
-            R = tcp[arm][chosen, :3, :3]
+            R = np.concatenate([tcp[arm][chosen, :3, :3], avoid_R[arm]])
             angle = se3.angle_deg(np.swapaxes(R, -1, -2) @ tcp[arm][i, :3, :3])
             if np.any(angle < MIN_PAIR_DEG):
                 return False
@@ -247,7 +278,10 @@ def main(argv: list[str] | None = None) -> int:
     targets = [
         (col, end) for col in [*range(7), 9] for end in (DESIGN_LO[col % 7], DESIGN_HI[col % 7])
     ]
-    targets += INTERIOR_TARGETS
+    if check:  # a few range ends only; the spread fill does the rest
+        targets = targets[::3]
+    else:
+        targets += INTERIOR_TARGETS
     for col, value in targets:
         near = np.where(np.abs(cand[:, col] - value) < 6.0)[0]
         # Among the poses near this value, the most informative first.
@@ -255,10 +289,21 @@ def main(argv: list[str] | None = None) -> int:
         if not try_add(near[np.argsort(-gain)]):
             print(f"no pose found near {'LR'[col // 7]}{col % 7 + 1} = {value:.0f}")
     raised = np.where(cand[:, 1] > RAISED_J2_DEG + 3.0)[0]
-    while sum(cand[c, 1] > RAISED_J2_DEG for c in chosen) < MIN_RAISED:
+    min_raised = max(2, args.count // 5) if check else MIN_RAISED
+    while sum(cand[c, 1] > RAISED_J2_DEG for c in chosen) < min_raised:
         if not try_add(rng.permutation(raised)):
             break
     print(f"{len(chosen)} poses after the range ends and raised arms")
+
+    span = DESIGN_HI - DESIGN_LO
+    scaled = np.c_[cand[:, :7] / span, cand[:, 9:10] / span[2]]
+    # Check poses: farthest point first (max-min distance in joint space).
+    while check and len(chosen) < args.count:
+        gap = np.min(np.abs(scaled[:, None, :] - scaled[chosen][None, :, :]).max(axis=2), axis=1)
+        gap[chosen] = -1.0
+        if not try_add(np.argsort(-gap)[:2000]):
+            print("no further pose fits the rules")
+            break
 
     # Greedy A-optimal fill.
     while len(chosen) < args.count:
@@ -268,8 +313,6 @@ def main(argv: list[str] | None = None) -> int:
         scores = np.trace(cov[:, n_pose:, n_pose:], axis1=1, axis2=2)
         scores[chosen] = np.inf
         good = np.where(scores <= scores.min() * (1.0 + NEAR_BEST))[0]
-        span = DESIGN_HI - DESIGN_LO
-        scaled = np.c_[cand[:, :7] / span, cand[:, 9:10] / span[2]]
         spread = np.min(
             np.abs(scaled[good][:, None, :] - scaled[chosen][None, :, :]).max(axis=2), axis=1
         )
@@ -323,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         f"total {sum(steps):.0f} deg"
     )
 
-    write_toml(args.out, poses, args.seed)
+    write_toml(args.out, poses, args.seed, args.kind)
     print(f"wrote {args.out} ({len(poses)} poses)")
     return 0
 
@@ -332,21 +375,32 @@ def cost_rows(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.abs(a - b).max())
 
 
-def write_toml(path: Path, poses: np.ndarray, seed: int) -> None:
+def write_toml(path: Path, poses: np.ndarray, seed: int, kind: str = "calibration") -> None:
+    if kind == "check":
+        what = [
+            "# Dual-arm joint poses for the CHECK run of `optitrack.py auto` and",
+            "# `optitrack.py dynamic --drive`: none of them is in optitrack_poses.toml, so",
+            "# the check shows the calibration's error on poses the fit did not see. Made by",
+            f"# scripts/make_optitrack_poses.py --kind check --seed {seed}; hand edits are",
+            "# fine, then check.",
+        ]
+    else:
+        what = [
+            "# Dual-arm joint poses for the OptiTrack calibration (`optitrack.py auto`, or the",
+            "# console's pose N / pose next / pose prev; see the optitrack README).",
+            "# The WIDE list, for fitting joint zero offsets; the earlier wrist-only list is",
+            "# optitrack_poses_narrow.toml. Made by",
+            f"# scripts/make_optitrack_poses.py --seed {seed}; hand edits are fine, then check.",
+        ]
     lines = [
-        "# Dual-arm joint poses for the OptiTrack static calibration, stepped through by",
-        "# the operator console (pose N / pose next / pose prev; see the optitrack README).",
+        *what,
         "# Joint angles in degrees, J1..J7, in the convention of general.initial_pos.",
         "#",
-        "# The WIDE list, for fitting joint zero offsets (optitrack.py solve --joint-offsets);",
-        "# the earlier wrist-only list is optitrack_poses_narrow.toml. Made by",
-        f"# scripts/make_optitrack_poses.py --seed {seed}; hand edits are fine, then check.",
-        "#",
         "# Rules (the lowlevel refuses a file that breaks the first one):",
-        "#   - every joint inside g7_openarm_lowlevel/poses.py allowed_range: 15 deg or more",
-        "#     inside the lowlevel's limits, J4 within [-125, -30], J6 within +-30 deg",
+        "#   - every joint inside g7_openarm_lowlevel/poses.py allowed_range: 5 deg or more",
+        "#     inside the lowlevel's limits, J4 within [-135, -10], J6 within +-39.7 deg",
         "#   - right = mirror of left (J1, J2, J4, J7 equal; J5, J6 negated), EXCEPT J3:",
-        "#     the lowlevel limits J3 to [-29.8, 59.6] on both arms (allowed [-14.8, 44.6]),",
+        "#     the lowlevel limits J3 to [-29.8, 59.6] on both arms (allowed [-24.8, 54.6]),",
         "#     so each arm takes its own J3 to cover that range",
         "#   - any two poses turn each TCP by more than 10 deg, about several axes;",
         "#     consecutive poses move some joint by 8 deg or more (static --auto needs > 5)",

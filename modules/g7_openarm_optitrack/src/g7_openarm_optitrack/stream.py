@@ -223,6 +223,15 @@ class LiveStreams:
             out.append((name, self._rates.get(name, 0.0), None if newest is None else now - newest))
         return out
 
+    def snapshot(self) -> list[tuple[str, float | None, bool]]:
+        """(stream, age [s] or None, untracked) for every stream; safe from any thread."""
+        now = time.time()
+        out = []
+        for name, series in self._all_series().items():
+            newest = series.newest()
+            out.append((name, None if newest is None else now - newest, series.untracked()))
+        return out
+
     def status_line(self) -> str:
         parts = []
         series = self._all_series()
