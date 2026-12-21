@@ -18,17 +18,18 @@ LEG_SMOOTH = 41
 LEG_MIN_SAMPLES = 200
 ROUND_TRIPS = 3
 EXTREMUM = {2, 4}
+POSE_JOINTS = {6, 7}
 MODEL_POINTS = 61
 TOLERANCE = 1e-7
 MAX_ITERATIONS = 200
 TRIP_SPREAD_LIMIT = 0.003
 C_SENSITIVITY_LIMIT = 0.01
-NAME = re.compile(r"([LR])_([1-7])_joint_(\d+)\.csv")
+NAME = re.compile(r"([LR])_([1-7])_joint(?:_(extremum))?_(\d+)\.csv")
 
 
-def feature(a: float, b: float, joint: int, near: float) -> float:
-    """Feature of a*sin(q) + b*cos(q): extremum for J2/J4, zero crossing otherwise."""
-    base = math.atan2(a, b) if joint in EXTREMUM else math.atan2(-b, a)
+def feature(a: float, b: float, extremum: bool, near: float) -> float:
+    """Extremum or zero crossing of a*sin(q) + b*cos(q) on the branch nearest `near`."""
+    base = math.atan2(a, b) if extremum else math.atan2(-b, a)
     return base + math.pi * round((near - base) / math.pi)
 
 
@@ -51,6 +52,7 @@ def legs(t: np.ndarray, q: np.ndarray) -> list[tuple[int, int]]:
 class Scan:
     path: Path
     joint: int
+    extremum: bool
     features: np.ndarray
     features_no_c: np.ndarray
     fixed: np.ndarray
@@ -58,7 +60,9 @@ class Scan:
 
     @classmethod
     def load(cls, path: Path) -> "Scan":
-        joint = int(NAME.fullmatch(path.name).group(2))
+        match = NAME.fullmatch(path.name)
+        joint = int(match.group(2))
+        extremum = joint in EXTREMUM or match.group(3) == "extremum"
         data = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
         t, positions, torques = data[:, 0], data[:, 1:22:3], data[:, 3:22:3]
         q, tau = positions[:, joint - 1], torques[:, joint - 1]
@@ -88,10 +92,10 @@ class Scan:
             basis = np.c_[np.sin(x), np.cos(x), np.ones_like(x)]
             p, *_ = np.linalg.lstsq(basis, y, rcond=None)
             p0, *_ = np.linalg.lstsq(basis[:, :2], y, rcond=None)
-            with_c.append(feature(p[0], p[1], joint, float(np.median(x))))
-            without_c.append(feature(p0[0], p0[1], joint, float(np.median(x))))
+            with_c.append(feature(p[0], p[1], extremum, float(np.median(x))))
+            without_c.append(feature(p0[0], p0[1], extremum, float(np.median(x))))
             fixed.append(np.median(positions[a1:b2], axis=0))
-        return cls(path, joint, np.array(with_c), np.array(without_c), np.median(fixed, axis=0), (low, high))
+        return cls(path, joint, extremum, np.array(with_c), np.array(without_c), np.median(fixed, axis=0), (low, high))
 
 
 class GravityModel:
@@ -132,7 +136,7 @@ class GravityModel:
         tau = self.torque(scan.joint, poses, tilt)
         # One revolute joint under gravity gives a pure sinusoid without a constant term.
         (a, b), *_ = np.linalg.lstsq(np.c_[np.sin(q), np.cos(q)], tau, rcond=None)
-        return feature(a, b, scan.joint, near)
+        return feature(a, b, scan.extremum, near)
 
 
 def solve(model: GravityModel, scans: dict[int, Scan], tilts: dict[int, tuple[float, float]]) -> tuple[np.ndarray, int]:
@@ -148,12 +152,33 @@ def solve(model: GravityModel, scans: dict[int, Scan], tilts: dict[int, tuple[fl
     raise RuntimeError(f"Offsets did not converge in {MAX_ITERATIONS} iterations")
 
 
-def newest_scans(folder: Path, prefix: str) -> dict[int, Path]:
-    found: dict[int, list[tuple[int, Path]]] = {}
+def implied_delta(model: GravityModel, scan: Scan, delta: np.ndarray, tilt: tuple[float, float]) -> float:
+    """Offset of the scanned joint implied by this scan alone, other offsets held."""
+    trial, measured = delta.copy(), float(scan.features.mean())
+    for _ in range(MAX_ITERATIONS):
+        previous = trial[scan.joint - 1]
+        trial[scan.joint - 1] = model.feature(scan, trial, tilt, measured + previous) - measured
+        if abs(trial[scan.joint - 1] - previous) < TOLERANCE:
+            return float(trial[scan.joint - 1])
+    raise RuntimeError(f"{scan.path.name}: check did not converge")
+
+
+def newest_scans(folder: Path, prefix: str) -> dict[tuple[int, str], list[Path]]:
+    found: dict[tuple[int, str], list[tuple[int, Path]]] = {}
     for path in folder.glob(f"{prefix}_*_joint_*.csv"):
         if match := NAME.fullmatch(path.name):
-            found.setdefault(int(match.group(2)), []).append((int(match.group(3)), path))
-    return {j: [p for _, p in sorted(paths, reverse=True)] for j, paths in found.items()}
+            key = (int(match.group(2)), match.group(3) or "zero")
+            found.setdefault(key, []).append((int(match.group(4)), path))
+    return {key: [p for _, p in sorted(paths, reverse=True)] for key, paths in found.items()}
+
+
+def first_complete(paths: list[Path]) -> Scan | None:
+    for path in paths:
+        try:
+            return Scan.load(path)
+        except ValueError as exc:
+            print(f"skip {exc}")
+    return None
 
 
 def main() -> None:
@@ -161,6 +186,12 @@ def main() -> None:
     parser.add_argument("side", choices=("left", "right"))
     parser.add_argument("--logs", type=Path, default=Path("logs/sysid"))
     parser.add_argument("--file", type=Path, action="append", default=[], help="force a CSV for its joint")
+    parser.add_argument(
+        "--pose",
+        choices=("zero", "extremum"),
+        default="zero",
+        help="extremum: solve J6/J7 from their extremum scans and keep zero-pose scans as checks",
+    )
     parser.add_argument(
         "--tilt", type=float, nargs=2, default=(0.0, 0.0), metavar=("ROLL", "PITCH"),
         help="base tilt in degrees: roll about body +X, pitch about body +Y",
@@ -177,16 +208,25 @@ def main() -> None:
         match = NAME.fullmatch(path.name)
         if not match or match.group(1) != prefix:
             parser.error(f"{path} is not a {args.side} sysid CSV")
-        candidates[int(match.group(2))] = [path]
+        if match.group(3) and int(match.group(2)) not in POSE_JOINTS:
+            parser.error(f"{path}: extremum scans exist only for joint 6 and 7")
+        candidates[(int(match.group(2)), match.group(3) or "zero")] = [path]
     scans: dict[int, Scan] = {}
+    checks: dict[int, Scan] = {}
     for j in range(1, 8):
-        for path in candidates.get(j, []):
-            try:
-                scans[j] = Scan.load(path)
-                break
-            except ValueError as exc:
-                print(f"skip {exc}")
-        if j not in scans:
+        zero = first_complete(candidates.get((j, "zero"), []))
+        extremum = None
+        if args.pose == "extremum" and j in POSE_JOINTS:
+            extremum = first_complete(candidates.get((j, "extremum"), []))
+            if extremum is None:
+                print(f"J{j}: no complete extremum scan, using the zero pose")
+        if extremum is not None:
+            scans[j] = extremum
+            if zero is not None:
+                checks[j] = zero
+        elif zero is not None:
+            scans[j] = zero
+        else:
             raise SystemExit(f"No complete {prefix}_{j}_joint scan in {args.logs}")
 
     tilts = {j: tuple(args.tilt) for j in range(1, 8)}
@@ -199,14 +239,21 @@ def main() -> None:
     offset = direction * delta
 
     print(f"Converged in {iterations} iterations. Feature and delta in URDF rad.")
-    print("joint file                                 feature   trip_std  C_effect  delta     offset    old")
+    print("joint file                                           feature   trip_std  C_effect  delta     offset    old")
     for j, scan in scans.items():
         spread = scan.features.std()
         effect = scan.features.mean() - scan.features_no_c.mean()
         flag = " ?" if spread > TRIP_SPREAD_LIMIT or abs(effect) > C_SENSITIVITY_LIMIT else ""
         print(
-            f"J{j}    {scan.path.name:38s} {scan.features.mean():+.5f}  {spread:.5f}   {effect:+.5f}  "
+            f"J{j}    {scan.path.name:48s} {scan.features.mean():+.5f}  {spread:.5f}   {effect:+.5f}  "
             f"{delta[j - 1]:+.5f}  {offset[j - 1]:+.6f}  {current[j - 1]:+.6f}{flag}"
         )
+    if checks:
+        model = GravityModel(args.side)
+        print("\ncheck: zero-pose scans evaluated with the solved offsets of the other joints")
+        print("joint file                                           delta_check  minus_delta")
+        for j, scan in checks.items():
+            implied = implied_delta(model, scan, delta, tilts[j])
+            print(f"J{j}    {scan.path.name:48s} {implied:+.5f}     {implied - delta[j - 1]:+.5f}")
     values = ", ".join(f"{v:.6f}" for v in [*offset, *current[7:]])
     print(f"\n{args.side}_arm_offset = [ {values} ]")

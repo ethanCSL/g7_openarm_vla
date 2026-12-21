@@ -15,7 +15,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Move to a single joint scan start.")
     parser.add_argument("side", choices=("left", "right"))
     parser.add_argument("id", type=int, choices=range(1, 8))
+    parser.add_argument(
+        "--pose",
+        choices=("zero", "extremum"),
+        default="zero",
+        help="J6/J7 only: put the gravity-torque extremum instead of its zero crossing mid-range",
+    )
     args = parser.parse_args()
+    if args.pose != "zero" and args.id not in (6, 7):
+        parser.error("--pose is only available for joint 6 and 7")
 
     arm = Arm(args.side, hardware, args.id)
     prefix = args.side[0].upper()
@@ -25,7 +33,9 @@ def main() -> None:
         path = path.parents[2] / path.name
     try:
         config = json.loads(path.read_text(encoding="utf-8"))
-        (scan,) = [s for s in config["scans"] if s["joint"] == joint]
+        (scan,) = [
+            s for s in config["scans"] if s["joint"] == joint and s.get("pose", "zero") == args.pose
+        ]
         start, end = scan["lower"], scan["upper"]
         if scan.get("direction") == "decreasing":
             start, end = end, start
@@ -34,9 +44,9 @@ def main() -> None:
             f"J{i}={fixed.get(f'{prefix}_{i}_joint', 0.0):.6f}" for i in range(1, 8) if i != args.id
         )
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        parser.error(f"Cannot load {joint} from {path}: {exc}")
+        parser.error(f"Cannot load {joint} ({args.pose}) from {path}: {exc}")
 
-    print(f"[{arm.interface}] {joint}  {start:+.6f} -> {end:+.6f} rad (URDF)")
+    print(f"[{arm.interface}] {joint} ({args.pose})  {start:+.6f} -> {end:+.6f} rad (URDF)")
     try:
         states, gripper = arm.read()
         initial = tuple(state.q for state in states)
@@ -79,7 +89,8 @@ def main() -> None:
             if command == "START":
                 folder = Path("logs/sysid")
                 folder.mkdir(parents=True, exist_ok=True)
-                path = folder / f"{joint}_{time.time_ns()}.csv"
+                stem = joint if args.pose == "zero" else f"{joint}_{args.pose}"
+                path = folder / f"{stem}_{time.time_ns()}.csv"
                 print(f"Recording to {path}")
                 current, _ = arm.read()
                 check_initial(prefix, tuple(state.q for state in current))

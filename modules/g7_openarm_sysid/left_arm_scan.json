@@ -8,9 +8,27 @@
       "upper": 1.0471975511965976
     },
     {
+      "joint": "L_7_joint",
+      "pose": "extremum",
+      "lower": -1.0471975511965976,
+      "upper": 1.0471975511965976,
+      "fixed_positions": {
+        "L_4_joint": -1.5707963267948966
+      }
+    },
+    {
       "joint": "L_6_joint",
       "lower": -0.5235987755982988,
       "upper": 0.5235987755982988
+    },
+    {
+      "joint": "L_6_joint",
+      "pose": "extremum",
+      "lower": -0.7,
+      "upper": 0.7,
+      "fixed_positions": {
+        "L_2_joint": 1.5707963267948966
+      }
     },
     {
       "joint": "L_5_joint",

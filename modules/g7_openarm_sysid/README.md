@@ -12,14 +12,17 @@
 ```bash
 uv run --package g7-openarm-sysid g7-sysid left 7
 uv run --package g7-openarm-sysid g7-sysid right 3
+uv run --package g7-openarm-sysid g7-sysid left 7 --pose extremum
 ```
 
 兩個位置參數依序為 `side`（`left` 或 `right`）與校正軸 `id`（1～7）。
+`--pose` 只用於 J6、J7，預設 `zero` 讓重力扭矩的過零點落在範圍中央；
+`extremum` 改用讓極值落在中央的固定姿態，檔名加上 `_extremum`。
 J8 是夾爪，所有掃描都會記錄它。左右臂各錄七個 ID，得到 14 份獨立資料。
 
 **啟動前**先停止占用同一 CAN 的其他控制程式，確認手臂可獨立支撐、末端空載，
 清空夾爪與整段運動空間。程式沒有碰撞檢查。定位不套用 offset，
-URDF 上限也不代表實際機械止擋。J1、J2、J6、J7 掃描時 J4 固定在上限 0，
+URDF 上限也不代表實際機械止擋。J1、J2 與零點姿態的 J6、J7 掃描時 J4 固定在上限 0，
 J5 掃描時 J7 固定在上限 1.570796 rad。實機尚未驗證。
 
 1. 啟動時讀取 J1～J8，規劃六個固定軸的定位軌跡。輸入 `CHECK` 可重讀回授、
@@ -47,7 +50,9 @@ J5 掃描時 J7 固定在上限 1.570796 rad。實機尚未驗證。
 | 校正軸 | 左臂第一趟 | 右臂第一趟 | 兩側特殊固定姿態 |
 |---|---:|---:|---|
 | J7 | −60 → +60 | −60 → +60 | 無 |
+| J7 `extremum` | −60 → +60 | −60 → +60 | J4 = −90°（前臂水平朝前） |
 | J6 | −30 → +30 | +30 → −30 | 無 |
+| J6 `extremum` | −40.1 → +40.1 | +40.1 → −40.1 | J2 = +90°（手臂伸直側平舉，需清出側邊空間） |
 | J5 | −60 → +60 | +60 → −60 | J4 = −90°，J7 ≈ +90° |
 | J4 | −60 → −120 | −60 → −120 | 無 |
 | J3 | −60 → +60 | +60 → −60 | J1 = +90°，J4 = −90° |
@@ -113,11 +118,13 @@ uv run --package g7-openarm-sysid g7-sysid-fit right --tilt 0.8 -1.2 --joint-til
 | `--file` | 可重複。指定某軸使用的 CSV，軸號由檔名判斷 |
 | `--tilt ROLL PITCH` | 底座傾角。Roll 繞 Body +X，正值使左側（+Y）升高；Pitch 繞 Body +Y，正值使前方（+X）降低 |
 | `--joint-tilt ID ROLL PITCH` | 可重複。該軸錄製時傾角不同時使用 |
+| `--pose extremum` | J6、J7 改用 `_extremum` 檔求解，同軸的零點檔只做交叉檢查；缺極值檔的軸退回零點檔 |
 
 未指定 `--file` 時，每軸取時間戳最新、且切得出完整三次往返的檔案，
 中止的殘檔會印出 `skip` 並往前找。輸出每軸的來源檔、實測特徵角、
 趟間標準差、C 影響量、δ、新 offset 與舊值，最後印出可直接貼上的
 `left_arm_offset` 或 `right_arm_offset` 整行（保留第八、九項）。**不會自動寫入 config。**
+使用 `--pose extremum` 時另列 `check` 表：以其他軸的解固定，單獨由零點檔推得的 δ 與其差值。
 
 ### 方法
 
