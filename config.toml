@@ -20,9 +20,9 @@ can_fd = true
 base_ids            = [ 0x01, 0x05, 0x02, 0x06, 0x03, 0x07, 0x04, 0x08 ]
 base_direction      = [ -1.0,  1.0, -1.0, -1.0, -1.0,  1.0, -1.0, -1.0 ]
 left_arm_direction  = [ -1.0, -1.0,  1.0, -1.0,  1.0, -1.0, -1.0,  1.0, -1.0 ] # index -1 -> camera pitch 
-left_arm_offset     = [  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, -0.967 ]
+left_arm_offset     = [ -0.010832,  0.008056, -0.052897,  0.056546,  0.130053,  0.029593,  0.106234, 0.0, -0.967 ]
 right_arm_direction = [  1.0,  1.0,  1.0, -1.0,  1.0, -1.0,  1.0,  1.0, 1.0 ] # index -1 -> camera yaw
-right_arm_offset    = [ -0.052453, 0.016594, -0.048638, -0.000572, -0.047112, -0.006676, 0.022698, 0.0, 0.0597 ]
+right_arm_offset    = [  0.027446,  0.008180, -0.078553, -0.124478, -0.037267, -0.025802,  0.116320, 0.0, 0.0597 ]
 # Calibrated physical gripper motor positions [rad].
 left_gripper_open   = -1.774
 left_gripper_close  = -6.070

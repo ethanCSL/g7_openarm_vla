@@ -580,6 +580,8 @@ dependencies = [
     { name = "g7-openarm-config" },
     { name = "g7-openarm-hardware" },
     { name = "g7-openarm-utils" },
+    { name = "mujoco" },
+    { name = "numpy" },
 ]
 
 [package.metadata]
@@ -588,6 +590,8 @@ requires-dist = [
     { name = "g7-openarm-config", editable = "modules/g7_openarm_config" },
     { name = "g7-openarm-hardware", editable = "modules/g7_openarm_hardware" },
     { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
+    { name = "mujoco", specifier = ">=3.10.0" },
+    { name = "numpy" },
 ]
 
 [[package]]
