@@ -14,6 +14,7 @@ members = [
     "g7-openarm-natnet",
     "g7-openarm-pinnzoo",
     "g7-openarm-state-estimator",
+    "g7-openarm-sysid",
     "g7-openarm-utils",
     "g7-openarm-vla",
     "g7-openarm-vr",
@@ -568,6 +569,25 @@ requires-dist = [
     { name = "g7-openarm-idl", editable = "modules/g7_openarm_idl" },
     { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
     { name = "unitree-sdk2py", editable = "third_party/unitree_sdk2_python" },
+]
+
+[[package]]
+name = "g7-openarm-sysid"
+version = "0.1.0"
+source = { editable = "modules/g7_openarm_sysid" }
+dependencies = [
+    { name = "damiao-can" },
+    { name = "g7-openarm-config" },
+    { name = "g7-openarm-hardware" },
+    { name = "g7-openarm-utils" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "damiao-can", git = "https://github.com/umeow0716/damiao_can?subdirectory=python" },
+    { name = "g7-openarm-config", editable = "modules/g7_openarm_config" },
+    { name = "g7-openarm-hardware", editable = "modules/g7_openarm_hardware" },
+    { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
 ]
 
 [[package]]
