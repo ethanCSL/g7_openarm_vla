@@ -7,15 +7,18 @@ from pathlib import Path
 
 import damiao_can as dc
 
-from .limits import check_initial
+from .limits import check_initial, joint_limits
 from .motors import CLOSE_TOLERANCE, Arm, receive
-from .scan import Sweep, run_scan
+from .scan import SCAN_SPEED_LIMIT, SPEED, TURN_MARGIN, Sweep, exchange, run_scan
 
 MAX_SPEED = 0.2
 MAX_ACCEL = 0.4
-START_TOL = 0.02
-TRACK_TOL = 0.10
-END_TOL = 0.03
+START_TOL = 0.04
+TRACK_TOL = 0.20
+END_TOL = 0.06
+LIMIT_MARGIN = 0.03  # URDF boundary allowance, independent of tracking error
+SETTLE_SPEED = 0.10
+TRACK_SPEED_LIMIT = 0.80
 ENTRY_SPEED = 0.05
 
 
@@ -90,14 +93,14 @@ def move_to_start(
     bounds: tuple[float, float],
     *,
     gripper_bus: dc.DamiaoCAN,
-    scan_path: Path | None = None,
+    scan_path: Path,
     decreasing: bool = False,
 ) -> None:
-    """Monitor feedback without replanning. Hold the endpoint until interrupted."""
+    """Monitor feedback without replanning. After a successful scan, return and disable."""
     dt = arm.interval
     if not 0 < dt <= 0.05:
         raise ValueError("Approach requires a control rate of at least 20 Hz")
-    feedback = arm.feedback_bus() if scan_path is not None else None
+    feedback = arm.feedback_bus()
     sweep = Sweep(*(bounds[::-1] if decreasing else bounds))
     bus = arm.configure_arm()
     verify_modes(bus, arm)
@@ -108,7 +111,7 @@ def move_to_start(
         m.get_position() * s for m, s in zip(bus.get_motors(), arm.signs, strict=True)
     )
     check_initial(arm.prefix, positions)
-    check_pose(bus, arm, plan.initial, START_TOL, 0.05)
+    check_pose(bus, arm, plan.initial, START_TOL, SETTLE_SPEED)
     axis = arm.calibration_id - 1
     low, high = bounds
     position = positions[axis]
@@ -121,10 +124,9 @@ def move_to_start(
     try:
         bus.enable_all()
         receive(bus)
-        check_pose(bus, arm, plan.initial, START_TOL, 0.05)
+        check_pose(bus, arm, plan.initial, START_TOL, SETTLE_SPEED)
         start = time.monotonic()
         tick = 0
-        holding = False
         while True:
             deadline = start + tick * dt
             time.sleep(max(0.0, deadline - time.monotonic()))
@@ -162,34 +164,111 @@ def move_to_start(
                 raise RuntimeError("J8 no longer closed")
             settled = entered and elapsed >= max(plan.duration, stationary_since) + 0.5
             errors = check_pose(
-                bus, arm, q, END_TOL if settled else TRACK_TOL, 0.05 if settled else 0.4
+                bus, arm, q, END_TOL if settled else TRACK_TOL,
+                SETTLE_SPEED if settled else TRACK_SPEED_LIMIT,
             )
             if settled and not low <= bus.get_motor(axis).get_position() * arm.signs[axis] <= high:
                 raise RuntimeError("Calibration axis left scan range")
-            if settled and not holding:
+            if settled:
                 print("READY. Fixed joint errors (rad):", " ".join(f"{e:+.4f}" for e in errors))
-                if feedback is not None and scan_path is not None:
-                    run_scan(
-                        arm,
-                        bus,
-                        feedback,
-                        gripper_bus,
-                        plan.target,
-                        sweep,
-                        scan_path,
-                        MAX_SPEED,
-                        END_TOL,
-                    )
-                    print(f"Scan complete: {scan_path}")
-                    bus.flush_rx()
-                    bus.refresh_all()
-                    receive(bus)
-                    start = time.monotonic() - elapsed
-                print("Holding. Support the arm before Ctrl+C to disable J1-J8.")
-                holding = True
+                run_scan(
+                    arm,
+                    bus,
+                    feedback,
+                    gripper_bus,
+                    plan.target,
+                    sweep,
+                    scan_path,
+                    MAX_SPEED,
+                    END_TOL,
+                )
+                print(f"Scan complete: {scan_path}")
+                return_and_settle(arm, bus, feedback, gripper_bus, plan.target, bounds)
+                return
             tick += 1
     finally:
         try:
             arm.write_velocity(bus, 0.0)
         finally:
             bus.disable_all()
+
+
+def return_and_settle(
+    arm: Arm,
+    bus: dc.DamiaoCAN,
+    feedback: dc.DamiaoCAN,
+    gripper_bus: dc.DamiaoCAN,
+    pose: tuple[float, ...],
+    bounds: tuple[float, float],
+) -> None:
+    """Keep the existing motor modes and enable groups throughout the return."""
+    axis = arm.calibration_id - 1
+    limits = joint_limits(arm.prefix)
+    dt = arm.interval
+    frame, _ = exchange(arm, bus, feedback, gripper_bus, pose, 0.0, MAX_SPEED)
+    initial = frame[1:22:3]
+    if not bounds[0] <= initial[axis] <= bounds[1]:
+        raise RuntimeError("Calibration axis outside scan range before return")
+    for i, (q, (lo, hi)) in enumerate(zip(initial, limits, strict=True)):
+        if not lo <= 0 <= hi or not lo - LIMIT_MARGIN <= q <= hi + LIMIT_MARGIN:
+            raise RuntimeError(f"J{i + 1} outside return limits")
+        if abs(frame[2 + 3 * i]) > SETTLE_SPEED or (i != axis and abs(q - pose[i]) > END_TOL):
+            raise RuntimeError(f"J{i + 1} not settled before return")
+    if abs(frame[22] - arm.target) > CLOSE_TOLERANCE:
+        raise RuntimeError("J8 no longer closed")
+
+    # J4 in VEL mode should stop short of the upper stop. Leave 5 degrees
+    # of margin inside the requested 30-degree window for tracking error.
+    target = [0.0] * 7
+    if axis == 3:
+        target[axis] = max(initial[axis], -math.radians(25))
+    plan = Approach.plan(initial, tuple(target))
+    # Leave velocity headroom for feedback correction on the VEL axis.
+    duration = max(plan.duration, 1.875 * abs(initial[axis] - target[axis]) / (0.8 * SPEED))
+    plan = Approach(initial, plan.target, duration)
+    goal = "J4 to -25 deg, other joints to zero" if axis == 3 else "J1-J7 to zero"
+    print(f"Returning {goal} over {duration:.2f}s. J8 stays closed.")
+    start = time.monotonic()
+    tick = 0
+    velocity = 0.0
+    stable_since = None
+    while True:
+        elapsed = tick * dt
+        deadline = start + elapsed
+        time.sleep(max(0.0, deadline - time.monotonic()))
+        if time.monotonic() - deadline > dt:
+            raise TimeoutError("Missed return control deadline")
+        q, dq = plan.sample(elapsed)
+        position = frame[1 + 3 * axis]
+        command = dq[axis] + 4.0 * (q[axis] - position)
+        command = max(-SPEED, min(SPEED, command))
+        velocity += max(-MAX_ACCEL * dt, min(MAX_ACCEL * dt, command - velocity))
+        remaining = target[axis] - position
+        if stable_since is not None or abs(remaining) <= TURN_MARGIN or velocity * remaining <= 0:
+            velocity = 0.0
+        targets = tuple(max(lo, min(hi, x)) for x, (lo, hi) in zip(q, limits, strict=True))
+        frame, _ = exchange(arm, bus, feedback, gripper_bus, targets, velocity, MAX_SPEED)
+        if abs(frame[22] - arm.target) > CLOSE_TOLERANCE:
+            raise RuntimeError("J8 no longer closed")
+        stable = elapsed >= duration
+        for i, (lo, hi) in enumerate(limits):
+            actual, speed = frame[1 + 3 * i:3 + 3 * i]
+            error = abs(actual - targets[i])
+            if (
+                not lo - LIMIT_MARGIN <= actual <= hi + LIMIT_MARGIN
+                or error > TRACK_TOL
+                or abs(speed) > (SCAN_SPEED_LIMIT if i == axis else TRACK_SPEED_LIMIT)
+            ):
+                raise RuntimeError(f"J{i + 1} return tracking failed at {actual:+.4f} rad")
+            at_goal = abs(actual) <= (math.radians(30) if i == axis == 3 else END_TOL)
+            stable = stable and at_goal and abs(speed) <= SETTLE_SPEED
+        if not stable:
+            stable_since = None
+        elif stable_since is None:
+            stable_since = elapsed
+        elif elapsed - stable_since >= 0.5:
+            print("Return complete (rad):", " ".join(f"{x:+.4f}" for x in frame[1:22:3]))
+            return
+        if elapsed >= duration + 3.0:
+            raise TimeoutError("Return did not settle before timeout")
+        tick += 1

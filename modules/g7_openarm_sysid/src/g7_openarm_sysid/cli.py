@@ -68,12 +68,13 @@ def main() -> None:
         "Target  (rad):",
         " ".join("VEL" if i == args.id else f"{q:+.4f}" for i, q in enumerate(plan.target, 1)),
     )
+    goal = "J4 to -25 deg, others to zero" if args.id == 4 else "J1-J7 to zero"
     print(
         f"START closes ID 8 ({gripper:.3f} -> {arm.target:.3f} rad, full current limit), "
         f"positions fixed joints over {plan.duration:.2f}s, "
-        f"then scans {CYCLES} round trips at up to {SPEED} rad/s."
+        f"then scans {CYCLES} round trips at up to {SPEED} rad/s and returns {goal}."
     )
-    print("Clear the path and jaws. Support the arm. Ctrl+C disables J1-J8.")
+    print("Clear the path and jaws. Support the arm before START. J1-J8 disable automatically after return or on abort.")
     while True:
         try:
             command = input("CHECK / START / QUIT > ").strip().upper()
@@ -104,6 +105,7 @@ def main() -> None:
                         scan_path=path,
                         decreasing=start > end,
                     )
+                print("Disable commands sent to J1-J8. Exiting.")
                 return
             print("Planned modes:", " ".join(f"J{i}={m.name}" for i, m in enumerate(arm.modes, 1)))
             print(f"Planned fixed joints (rad): {pose}")

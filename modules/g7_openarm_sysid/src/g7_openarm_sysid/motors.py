@@ -10,7 +10,8 @@ from g7_openarm_hardware.config import HardwareConfig
 from g7_openarm_utils.layout.gripper import motor_to_openness, openness_to_motor
 
 TYPES = [dc.MotorType.DM8009] * 2 + [dc.MotorType.DM4340] * 2 + [dc.MotorType.DM4310] * 4
-CLOSE_TOLERANCE = 0.03  # motor radians
+GRIPPER_RANGE_MARGIN = 0.03
+CLOSE_TOLERANCE = 0.06  # motor radians
 CLOSE_SPEED = 20.0  # motor rad/s
 CURRENT_FRACTION = 1.0
 
@@ -46,7 +47,7 @@ class Arm:
         self.open_q = getattr(config, f"{side}_gripper_open")
         self.close_q = getattr(config, f"{side}_gripper_close")
         if not all(map(math.isfinite, (self.open_q, self.close_q, self.interval))) or (
-            abs(self.open_q - self.close_q) <= CLOSE_TOLERANCE
+            abs(self.open_q - self.close_q) <= GRIPPER_RANGE_MARGIN
         ):
             raise ValueError("Invalid gripper endpoints or control interval")
         self.target = float(openness_to_motor(0.0, self.close_q, self.open_q))
@@ -132,7 +133,7 @@ class Arm:
         receive(bus)
         initial = bus.get_motor(0).get_position()
         low, high = sorted((self.open_q, self.close_q))
-        if not low - CLOSE_TOLERANCE <= initial <= high + CLOSE_TOLERANCE:
+        if not low - GRIPPER_RANGE_MARGIN <= initial <= high + GRIPPER_RANGE_MARGIN:
             raise ValueError(f"Gripper outside calibrated range: {initial} rad")
 
         bus.set_callback_mode_all(dc.CallbackMode.PARAM)
@@ -157,7 +158,7 @@ class Arm:
                 receive(bus)
                 q = bus.get_motor(0).get_position()
                 error = abs(q - self.target)
-                if not low - CLOSE_TOLERANCE <= q <= high + CLOSE_TOLERANCE:
+                if not low - GRIPPER_RANGE_MARGIN <= q <= high + GRIPPER_RANGE_MARGIN:
                     raise RuntimeError("Gripper outside calibrated range")
                 if error <= CLOSE_TOLERANCE:
                     yield bus

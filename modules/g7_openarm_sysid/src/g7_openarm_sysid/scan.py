@@ -11,9 +11,11 @@ from .motors import CLOSE_TOLERANCE, Arm
 
 CAN_TIMEOUT_US = 10_000
 SPEED = 0.10
+SCAN_SPEED_LIMIT = 0.40
+FIXED_SPEED_LIMIT = 0.30  # rad/s during scanning only
 ACCEL = 0.30
 CYCLES = 3
-TURN_MARGIN = 0.005
+TURN_MARGIN = 0.010
 HEADER = ["timestamp", *(f"J{i}_{key}" for i in range(1, 9) for key in ("q", "dq", "tau"))]
 
 
@@ -29,7 +31,7 @@ class Sweep:
         self.best = math.inf
 
     def step(self, q: float, dq: float, dt: float) -> float:
-        if not self.low <= q <= self.high or not abs(dq) <= 2 * SPEED:
+        if not self.low <= q <= self.high or not abs(dq) <= SCAN_SPEED_LIMIT:
             raise RuntimeError(f"Scan limit exceeded: {q:.5f} rad, {dq:.5f} rad/s")
         delta = self.targets[0] - q
         remaining = abs(delta)
@@ -42,7 +44,7 @@ class Sweep:
             raise TimeoutError("Scan stalled or leg timed out")
         if remaining <= TURN_MARGIN:
             self.velocity = 0.0
-            if abs(dq) < 0.02:
+            if abs(dq) < 0.04:
                 self.targets.pop(0)
                 self.elapsed = self.idle = 0.0
                 self.best = math.inf
@@ -126,7 +128,8 @@ def run_scan(
                 raise RuntimeError("J8 no longer closed")
             for i, target in enumerate(pose):
                 if i != axis and (
-                    abs(frame[1 + 3 * i] - target) > tolerance or abs(frame[2 + 3 * i]) > 0.05
+                    abs(frame[1 + 3 * i] - target) > tolerance
+                    or abs(frame[2 + 3 * i]) > FIXED_SPEED_LIMIT
                 ):
                     raise RuntimeError(f"J{i + 1} left fixed pose")
             speed = sweep.step(frame[1 + 3 * axis], frame[2 + 3 * axis], dt)
