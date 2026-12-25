@@ -1,0 +1,28 @@
+[project]
+name = "g7-openarm-sysid"
+version = "0.1.0"
+description = "System identification for G7 OpenArm"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["g7-openarm-config", "g7-openarm-hardware", "g7-openarm-utils", "damiao-can", "mujoco>=3.10.0", "numpy"]
+
+[tool.uv.sources]
+g7-openarm-config = { workspace = true }
+g7-openarm-hardware = { workspace = true }
+g7-openarm-utils = { workspace = true }
+damiao-can = { git = "https://github.com/umeow0716/damiao_can", subdirectory = "python" }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/g7_openarm_sysid"]
+
+[project.scripts]
+g7-sysid = "g7_openarm_sysid.cli:main"
+g7-sysid-fit = "g7_openarm_sysid.fit:main"
+
+[tool.hatch.build.targets.wheel.force-include]
+"left_arm_scan.json" = "g7_openarm_sysid/left_arm_scan.json"
+"right_arm_scan.json" = "g7_openarm_sysid/right_arm_scan.json"

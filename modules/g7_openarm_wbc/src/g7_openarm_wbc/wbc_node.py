@@ -19,8 +19,8 @@ from g7_openarm_utils import (
 )
 from unitree_sdk2py.idl.default import HGLowState_
 
-from .base_filter import LowPassFilter, SlewRateLimiter
 from .config import config
+from .hold_target import HoldTarget
 from .ik_solver import G7OpenArmLQR
 from .tracking_log import TrackingLogger
 
@@ -43,27 +43,26 @@ def vr_joy_to_body_command(joy: VRJoy):
 
 
 class WBCNode:
-    def __init__(self, is_vr=False, log_tracking=False, *, target_topic=Topics.target, joy_topic=Topics.vrjoy,
+    def __init__(self, is_vr=False, log_tracking=False, track_target=True, *,
+                 target_topic=Topics.target, joy_topic=Topics.vrjoy,
                  command_topic=Topics.wbclowcmd, generation=0):
+        """is_vr: drive the base from the joystick topic instead of the solver.
+        track_target: follow the target topic; otherwise hold the hands where
+        they start, relative to the base."""
         self.generation = generation
         self.is_vr = is_vr
         self.solver = G7OpenArmLQR()
         self.tracking_log = TrackingLogger() if log_tracking else None
-        self.base_lpf = LowPassFilter(
-            sample_hz=config.hz, cutoff_hz=config.base_lpf_cutoff_hz
-        )
-        self.base_slew = SlewRateLimiter(
-            sample_hz=config.hz,
-            max_accel=config.base_max_accel,
-            max_decel=config.base_max_decel,
-        )
 
         self.target: Target | None = None
         self.lowstate: HGLowState_ | None = None
         self.odom: Odom | None = None
         self.vrjoy: tuple[VRJoy, float] | None = None
 
-        self.target_sub  = build_sub(target_topic, Target, self.target_handler)
+        self.hold_target = (
+            None if track_target else HoldTarget(self.solver.model, self.solver.kin_slice)
+        )
+        self.target_sub  = build_sub(target_topic, Target, self.target_handler, track_target)
         self.lowstate_sub  = build_sub(Topics.lowstate, HGLowState_, self.lowstate_handler)
         self.odom_sub      = build_sub(Topics.odom, Odom, self.odom_handler)
         self.vrjoy_sub     = build_sub(joy_topic, VRJoy, self.vrjoy_handler, self.is_vr)
@@ -86,7 +85,11 @@ class WBCNode:
     def control_loop(self):
         if self.wbclowcmd_pub is None:
             return
-        if self.target is None or self.lowstate is None or self.odom is None:
+        if self.lowstate is None or self.odom is None:
+            return
+        if self.hold_target is not None:
+            self.target = self.hold_target.target(self.lowstate, self.odom)
+        if self.target is None:
             return
 
         body_cmd = None
@@ -100,13 +103,21 @@ class WBCNode:
             else:
                 body_cmd = (0.0, 0.0, 0.0)
 
-        result = self.solver.solve_once(self.lowstate, self.odom, self.target)
+        # With joystick driving, the solver plans the arms around that base
+        # motion instead of choosing its own. A held target rides on the base,
+        # so relative to it the base does not move at all.
+        solver_base = None
+        if body_cmd is not None:
+            solver_base = (0.0, 0.0, 0.0) if self.hold_target is not None else body_cmd
+        result = self.solver.solve_once(
+            self.lowstate, self.odom, self.target, base_velocity=solver_base,
+        )
         if self.tracking_log is not None:
             self.tracking_log.write(self.solver.last_target, self.solver.last_state)
         cmd = WBCLowCmd_default()
         cmd.dq_des = result[3:17].tolist()
-        raw_base_cmd = body_cmd if body_cmd is not None else result[:3]
-        cmd.mobile = self.base_slew.update(self.base_lpf.update(raw_base_cmd)).tolist()
+        base_cmd = body_cmd if body_cmd is not None else result[:3]
+        cmd.mobile = [float(v) for v in base_cmd]
         if general_config.head_enabled:
             cmd.head = result[-2:].tolist()
             cmd.head[0] = max(-0.7, cmd.head[0])
@@ -116,11 +127,11 @@ class WBCNode:
         self.wbclowcmd_pub.Write(TrackingCommand(self.generation, cmd) if self.generation else cmd)
 
 
-def main(is_vr=False, log_tracking=False, *, target_topic=Topics.target, joy_topic=Topics.vrjoy,
-                 command_topic=Topics.wbclowcmd, generation=0):
+def main(is_vr=False, log_tracking=False, track_target=True, *, target_topic=Topics.target,
+         joy_topic=Topics.vrjoy, command_topic=Topics.wbclowcmd, generation=0):
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
-    node = WBCNode(is_vr, log_tracking, target_topic=target_topic, joy_topic=joy_topic,
-                   command_topic=command_topic, generation=generation)
+    node = WBCNode(is_vr, log_tracking, track_target, target_topic=target_topic,
+                   joy_topic=joy_topic, command_topic=command_topic, generation=generation)
     while True:
         time.sleep(1.0)
 

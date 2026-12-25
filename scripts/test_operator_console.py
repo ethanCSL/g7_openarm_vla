@@ -43,3 +43,18 @@ def test_source_handoff_and_restart(tmp_path, monkeypatch, source):
     console.execute("wbc start")
     assert workers[-1][1]["generation"] == 2
     assert workers[-1][1]["target_topic"] == console.prefix + "/mujoco"
+
+
+@pytest.mark.parametrize(("source", "tracks"), [("mujoco", True), ("keyboard", False)])
+def test_keyboard_drive_holds_the_hands(tmp_path, monkeypatch, source, tracks):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("operator_console.BASE_ENABLED", True)
+    console = Console(sim=True, remote=False, replay=None)
+    assert source in console.sources
+    workers = []
+    monkeypatch.setattr(console, "spawn", lambda *_, **kw: workers.append(kw) or Mock())
+    monkeypatch.setattr(console, "request", lambda *_: ("HOLD", "", None, "", True))
+    console.select(source)
+    console.ready.set()
+    console.execute("wbc start")
+    assert workers[-1]["track_target"] is tracks

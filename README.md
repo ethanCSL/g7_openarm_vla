@@ -80,11 +80,14 @@ for readiness or the cause of a loading failure, then use `wbc start`.
 HoMMI requires both arms and a local hardware interface for real deployment.
 VR and HoMMI launchers preselect their respective sources. In base-only mode
 choose `vr` or `keyboard`. During keyboard tracking, `drive w`, `s`, `a`, `d`,
-`q`, or `e` (each prefixed with `drive`) sends one 0.6-second pulse.
+`q`, or `e` (each prefixed with `drive`) sends one 0.6-second pulse. When the
+arms are enabled together with the base, `keyboard` holds the hands where they
+are relative to the base while it drives.
 
 If WBC stops sending commands for `[lowlevel].wbclowcmd_timeout` (default
-50 ms), lowlevel requests zero base speed, decelerates the arms and retains the
-last head and gripper position targets. `status` reports the stop reason.
+50 ms), lowlevel ramps the base down to zero speed within
+`[lowlevel].base_max_acceleration` and `base_max_jerk`, decelerates the arms and
+retains the last head and gripper position targets. `status` reports the stop reason.
 Use `wbc start` to resume. Loss of lowstate still suspends motor commands so
 the robot's hardware watchdog takes over. Each console run prints its log
 directory at startup.

@@ -15,6 +15,7 @@ class Topics:
     target = "rt/target"
     wbclowcmd = "rt/wbclowcmd"
     vrjoy = "rt/vrjoy"
+    mocap = "rt/mocap"
     ui_request = "rt/ui/request"
     ui_response = "rt/ui/response"
 

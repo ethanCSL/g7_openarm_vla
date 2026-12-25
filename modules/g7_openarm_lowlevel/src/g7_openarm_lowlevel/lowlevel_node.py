@@ -273,6 +273,9 @@ class LowLevelNode:
         stale = now - self.lowstate_received_at > config.lowstate_timeout
         if stale != self.lowstate_stale:
             self.lowstate_stale = stale
+            if stale:
+                # The hardware stops the wheels meanwhile: plan the base from rest again.
+                self.controller.reset_base()
             print(
                 "lowlevel: rt/lowstate stopped, not sending rt/lowcmd"
                 if stale

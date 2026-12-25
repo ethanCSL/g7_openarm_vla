@@ -88,14 +88,17 @@ class Controller:
             for joint in ARM_JOINT
         }
 
+    def reset_base(self) -> None:
+        """Forget the planned base velocity, so the base starts from rest."""
+        self.wheel_kinematic = WheelKinematic()
+
     def update(
         self,
         lowstate: "HGLowState_",
         odom: Odom,
         wbclowcmd: "WBCLowCmd"
     ):
-        vx, vy, wz = wbclowcmd.mobile[:3]
-        best_wheel = self.wheel_kinematic.choose_best_pose(lowstate, vx, vy, wz)
+        base_cmd = self.wheel_kinematic.command(lowstate, wbclowcmd.mobile[:3])
 
         lib_x = build_lib_x(self.model, lowstate, odom)
         
@@ -186,26 +189,18 @@ class Controller:
 
         result = HGLowCmd_default()
         
-        wheel_enabled = True
-        for joint in BASE_JOINT:
-            idx = low_idx(joint)
-            if Joint.is_wheel(joint):
-               continue
-            if abs(best_wheel[joint] - lowstate.motor_state[idx].q) > np.deg2rad(5):
-                wheel_enabled = False
-
         for joint in BASE_JOINT:
             idx = low_idx(joint)
             if Joint.is_wheel(joint):
                 result.motor_cmd[idx].kp  = 0.0
                 result.motor_cmd[idx].kd  = 5.0
                 result.motor_cmd[idx].q   = 0.0
-                result.motor_cmd[idx].dq  = best_wheel[joint] if wheel_enabled else 0.0
+                result.motor_cmd[idx].dq  = base_cmd[joint]
                 result.motor_cmd[idx].tau = 0.0
             else:
                 result.motor_cmd[idx].kp  = 100.0
                 result.motor_cmd[idx].kd  = 1.0
-                result.motor_cmd[idx].q   = best_wheel[joint]
+                result.motor_cmd[idx].q   = base_cmd[joint]
                 result.motor_cmd[idx].dq  = 0.0
                 result.motor_cmd[idx].tau = 0.0
         

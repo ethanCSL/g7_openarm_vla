@@ -22,6 +22,7 @@ unitree-sdk2py = { path = "../../third_party/unitree_sdk2_python", editable = tr
 
 [project.scripts]
 g7-vr = "g7_openarm_vr.vr_node:main"
+g7-keyboard-joy = "g7_openarm_vr.keyboard_joy:main"
 
 [build-system]
 requires = ["hatchling"]

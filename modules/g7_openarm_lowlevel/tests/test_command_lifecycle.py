@@ -110,3 +110,5 @@ def test_feedback_loss_suspends_output_and_latches_hold(rig):
         node.control_loop()
         assert node.mode == "HOLD" and node.reason == "feedback lost"
         assert controller.update.call_args.args[-1].mobile == [0.0] * 3
+        # The hardware stopped the wheels meanwhile: no left-over planned base velocity.
+        controller.reset_base.assert_called_once_with()

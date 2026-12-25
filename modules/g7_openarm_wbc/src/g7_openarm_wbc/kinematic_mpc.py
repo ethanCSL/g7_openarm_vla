@@ -98,7 +98,7 @@ class KinematicMPC:
                 raise ValueError("position limits must be length-nu arrays with lower <= upper")
             self.position_lower = lower
             self.position_upper = upper
-            self._vel_rows = slice(nx, 2 * nx)
+        self._vel_rows = slice(nx, 2 * nx)
         self._qp = osqp.OSQP()
         self._qp.setup(
             P=self.P, q=np.zeros(2 * nx), A=self.A,
@@ -133,13 +133,31 @@ class KinematicMPC:
 
         return -cap(q0 - self.position_lower), cap(self.position_upper - q0)
 
-    def solve(self, u_ik, F, W, J_task, q0=None):
+    def bounds(self, q0=None, fixed=None):
+        """Per-input velocity bounds for this solve.
+
+        fixed: optional length-nu array; inputs with a finite value are held
+        at it (clipped to the velocity limit), NaN entries stay free.
+        """
         if self.has_position_limits:
             if q0 is None:
                 raise ValueError("q0 is required when position limits are configured")
             v_lo, v_hi = self.velocity_bounds(q0)
-            self._lower[self._vel_rows] = np.tile(v_lo, self.horizon)
-            self._upper[self._vel_rows] = np.tile(v_hi, self.horizon)
+        else:
+            v_lo, v_hi = -self.velocity_limit, self.velocity_limit
+        if fixed is not None:
+            fixed = np.asarray(fixed, dtype=np.float64)
+            held = np.isfinite(fixed)
+            value = np.clip(fixed, -self.velocity_limit, self.velocity_limit)
+            v_lo = np.where(held, value, v_lo)
+            v_hi = np.where(held, value, v_hi)
+        return v_lo, v_hi
+
+    def solve(self, u_ik, F, W, J_task, q0=None, fixed=None):
+        """fixed: see bounds(); a held input keeps its value over the horizon."""
+        v_lo, v_hi = self.bounds(q0, fixed)
+        self._lower[self._vel_rows] = np.tile(v_lo, self.horizon)
+        self._upper[self._vel_rows] = np.tile(v_hi, self.horizon)
         W = 0.5 * (W + W.T)
         Fx = F.T @ W
         Hx = Fx @ F
@@ -163,10 +181,7 @@ class KinematicMPC:
         if self.nt:
             Ax[self._task_entries] = J_task[self._task_rows, self._task_cols]
         try:
-            if self.has_position_limits:
-                self._qp.update(Px=Px, Ax=Ax, q=q, l=self._lower, u=self._upper)
-            else:
-                self._qp.update(Px=Px, Ax=Ax, q=q)
+            self._qp.update(Px=Px, Ax=Ax, q=q, l=self._lower, u=self._upper)
             result = self._qp.solve()
             ok = (
                 result.info.status_val in (1, 2)

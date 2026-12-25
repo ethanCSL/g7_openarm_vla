@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
 
 from g7_openarm_utils.layout.control_layout import (
     Joint,
@@ -8,10 +9,29 @@ from g7_openarm_utils.layout.control_layout import (
 )
 from unitree_sdk2py.idl.default import HGLowState_
 
+from .base_reference_generator import ACCEL_MAX, BaseReferenceGenerator
+
+# Wheels slower than this keep their steering angle [m/s].
+STEER_MIN_SPEED = 0.03
+# Steering joints stay within +-STEER_LIMIT. A direction up to STEER_HYSTERESIS
+# past it is driven at the limit instead of flipping the wheel by 180 deg.
+STEER_LIMIT = np.deg2rad(90.0)
+STEER_HYSTERESIS = np.deg2rad(20.0)
+
+
 class WheelKinematic:
+    """Turns the WBC base command into steering angles and wheel speeds.
+
+    The realized base acceleration stays within ACCEL_MAX: the velocity is
+    planned by BaseReferenceGenerator, a wheel never flips by 180 deg while
+    rolling (the base brakes first), and the slowdown for steering
+    misalignment changes no faster than ACCEL_MAX allows.
+    """
+
     def __init__(self):
         self._steer_joint = [Joint.AMR_FL, Joint.AMR_FR, Joint.AMR_RL, Joint.AMR_RR]
-        
+        self._wheel_joint = [Joint.AMR_FLW, Joint.AMR_FRW, Joint.AMR_RLW, Joint.AMR_RRW]
+
         self._wheel_radius_m = 0.052
         self._wheel_xy = np.array(
             [
@@ -22,94 +42,84 @@ class WheelKinematic:
             ],
             dtype=np.float64,
         )
-        self._base_idle_linear_threshold_m_s: float = 5e-2
-        self._base_idle_angular_threshold_rad_s: float = 5e-3
 
-    def choose_best_pose(
+        self.reference_generator = BaseReferenceGenerator()
+        self._steer_cmd: npt.NDArray[np.float64] | None = None
+        self._flip_pending = False
+        self._speed_scale = 1.0
+
+    def _wheel_velocity(self, twist: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        """Ground velocity [vx, vy] of each wheel for a body twist [vx, vy, wz]."""
+        vx, vy, wz = twist
+        x, y = self._wheel_xy.T
+        return np.stack([vx - wz * y, vy + wz * x], axis=1)
+
+    @staticmethod
+    def _closest_heading(velocity: npt.NDArray[np.float64], steer: float) -> float:
+        """Steering angle (forward or reversed wheel) for velocity closest to steer."""
+        angle = float(np.arctan2(velocity[1], velocity[0]))
+        candidates = [
+            angle + k * np.pi for k in (-1, 0, 1)
+            if abs(angle + k * np.pi) <= STEER_LIMIT + STEER_HYSTERESIS
+        ]
+        return min(candidates, key=lambda candidate: abs(candidate - steer))
+
+    def command(
         self,
         lowstate: "HGLowState_",
-        vx: float,
-        vy: float,
-        wz: float,
+        mobile: npt.ArrayLike,
     ) -> dict[Joint, float]:
-        if self.is_idle(vx, vy, wz):
-            return {
-                Joint.AMR_FL: lowstate.motor_state[low_idx(Joint.AMR_FL)].q,
-                Joint.AMR_FLW: 0.0,
-                Joint.AMR_FR: lowstate.motor_state[low_idx(Joint.AMR_FR)].q,
-                Joint.AMR_FRW: 0.0,
-                Joint.AMR_RL: lowstate.motor_state[low_idx(Joint.AMR_RL)].q,
-                Joint.AMR_RLW: 0.0,
-                Joint.AMR_RR: lowstate.motor_state[low_idx(Joint.AMR_RR)].q,
-                Joint.AMR_RRW: 0.0,
-            }
-
-        steer_pos_des, wheel_vel_des = self.swerve_inverse_kinematics(
-            lowstate,
-            vx,
-            vy,
-            wz,
+        """Steering position targets and wheel velocity targets for one step."""
+        steer = np.array(
+            [lowstate.motor_state[low_idx(joint)].q for joint in self._steer_joint],
+            dtype=np.float64,
         )
-        
-        return {
-            Joint.AMR_FL: steer_pos_des[0],
-            Joint.AMR_FLW: wheel_vel_des[0],
-            Joint.AMR_FR: steer_pos_des[1],
-            Joint.AMR_FRW: wheel_vel_des[1],
-            Joint.AMR_RL: steer_pos_des[2],
-            Joint.AMR_RLW: wheel_vel_des[2],
-            Joint.AMR_RR: steer_pos_des[3],
-            Joint.AMR_RRW: wheel_vel_des[3]
-        }
+        if self._steer_cmd is None:
+            self._steer_cmd = steer.copy()
 
-    def swerve_inverse_kinematics(
-        self,
-        lowstate: "HGLowState_",
-        vx: float,
-        vy: float,
-        wz: float,
-    ):
-        current_steer = np.zeros((4,), dtype=np.float64)
-        for i, joint in enumerate(self._steer_joint):
-            current_steer[i] = lowstate.motor_state[low_idx(joint)].q 
-
-        steer_limit = np.deg2rad(90.0)
-
-        steer_pos_des = current_steer.copy()
-        wheel_vel_des = np.zeros((4,), dtype=np.float64)
-        for i, (wheel_x, wheel_y) in enumerate(self._wheel_xy):
-            wheel_vx = vx - wz * wheel_y
-            wheel_vy = vy + wz * wheel_x
-
-            speed = float(np.hypot(wheel_vx, wheel_vy))
-            base_angle = float(np.atan2(wheel_vy, wheel_vx))
-
-            candidates: list[tuple[float, float]] = []
-
-            for k in (-1, 0, 1):
-                candidate_angle = base_angle + k * np.pi
-
-                if -steer_limit <= candidate_angle <= steer_limit:
-                    wheel_speed = speed if k % 2 == 0 else -speed
-                    candidates.append((candidate_angle, wheel_speed))
-
-
-            best_angle, best_speed = min(
-                candidates,
-                key=lambda candidate: abs(candidate[0] - current_steer[i]),
-            )
-
-            steer_pos_des[i] = best_angle
-            wheel_vel_des[i] = best_speed / self._wheel_radius_m
-
-        return steer_pos_des, wheel_vel_des
-    
-    def is_idle(self, vx: float, vy: float, wz: float) -> bool:
-        linear_speed = np.hypot(vx, vy)
-        angular_speed = abs(wz)
-
-        return (
-            linear_speed < self._base_idle_linear_threshold_m_s
-            and angular_speed < self._base_idle_angular_threshold_rad_s
+        target = self.reference_generator.target(mobile)
+        # A pending 180 deg flip brakes the base; the flip happens near rest.
+        v_ref = self.reference_generator.generate(
+            np.zeros(3) if self._flip_pending else target
         )
-    
+
+        wheel_v = self._wheel_velocity(v_ref)
+        wheel_target = self._wheel_velocity(target)
+        rolling = np.hypot(*wheel_v.T) >= STEER_MIN_SPEED
+        self._flip_pending = False
+        for i in range(4):
+            if rolling[i]:
+                heading = self._closest_heading(wheel_v[i], self._steer_cmd[i])
+                if abs(heading - self._steer_cmd[i]) > np.pi / 2:
+                    self._flip_pending = True
+                    continue
+            elif not np.any(rolling) and np.hypot(*wheel_target[i]) >= STEER_MIN_SPEED:
+                # The base is nearly stopped: pre-steer toward the command,
+                # flipping a wheel if needed.
+                heading = self._closest_heading(wheel_target[i], self._steer_cmd[i])
+            else:
+                continue  # the direction of a tiny velocity is mostly noise
+            self._steer_cmd[i] = np.clip(heading, -STEER_LIMIT, STEER_LIMIT)
+
+        # Each wheel rolls with the part of its velocity along where it points
+        # now, which changes smoothly even when the steering target jumps.
+        heading = np.stack([np.cos(steer), np.sin(steer)], axis=1)
+        wheel_speed = np.sum(wheel_v * heading, axis=1)
+
+        # Slow all wheels together by the worst steering misalignment (of the
+        # rolling wheels, when any roll), changing that scale no faster than
+        # the acceleration limit allows.
+        alignment = np.maximum(np.cos(self._steer_cmd - steer), 0.0)
+        common = float(np.min(alignment[rolling] if np.any(rolling) else alignment))
+        peak = float(np.max(np.abs(wheel_speed)))
+        step = np.min(ACCEL_MAX[:2]) * self.reference_generator.delta_t / max(peak, 1e-9)
+        self._speed_scale = float(np.clip(
+            common, self._speed_scale - step, self._speed_scale + step,
+        ))
+        wheel_speed = wheel_speed * self._speed_scale / self._wheel_radius_m
+
+        result = {}
+        for i in range(4):
+            result[self._steer_joint[i]] = float(self._steer_cmd[i])
+            result[self._wheel_joint[i]] = float(wheel_speed[i])
+        return result

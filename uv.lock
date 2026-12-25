@@ -11,9 +11,11 @@ members = [
     "g7-openarm-lowlevel",
     "g7-openarm-monitor",
     "g7-openarm-mujoco",
+    "g7-openarm-natnet",
     "g7-openarm-optitrack",
     "g7-openarm-pinnzoo",
     "g7-openarm-state-estimator",
+    "g7-openarm-sysid",
     "g7-openarm-utils",
     "g7-openarm-vla",
     "g7-openarm-vr",
@@ -484,6 +486,7 @@ source = { editable = "modules/g7_openarm_monitor" }
 dependencies = [
     { name = "g7-openarm-config" },
     { name = "g7-openarm-idl" },
+    { name = "g7-openarm-utils" },
     { name = "unitree-sdk2py" },
 ]
 
@@ -491,6 +494,7 @@ dependencies = [
 requires-dist = [
     { name = "g7-openarm-config", editable = "modules/g7_openarm_config" },
     { name = "g7-openarm-idl", editable = "modules/g7_openarm_idl" },
+    { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
     { name = "unitree-sdk2py", editable = "third_party/unitree_sdk2_python" },
 ]
 
@@ -512,6 +516,25 @@ requires-dist = [
     { name = "g7-openarm-idl", editable = "modules/g7_openarm_idl" },
     { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
     { name = "mujoco", specifier = ">=3.10.0" },
+    { name = "unitree-sdk2py", editable = "third_party/unitree_sdk2_python" },
+]
+
+[[package]]
+name = "g7-openarm-natnet"
+version = "0.1.0"
+source = { editable = "modules/g7_openarm_natnet" }
+dependencies = [
+    { name = "g7-openarm-config" },
+    { name = "g7-openarm-idl" },
+    { name = "g7-openarm-utils" },
+    { name = "unitree-sdk2py" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "g7-openarm-config", editable = "modules/g7_openarm_config" },
+    { name = "g7-openarm-idl", editable = "modules/g7_openarm_idl" },
+    { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
     { name = "unitree-sdk2py", editable = "third_party/unitree_sdk2_python" },
 ]
 
@@ -575,6 +598,29 @@ requires-dist = [
 ]
 
 [[package]]
+name = "g7-openarm-sysid"
+version = "0.1.0"
+source = { editable = "modules/g7_openarm_sysid" }
+dependencies = [
+    { name = "damiao-can" },
+    { name = "g7-openarm-config" },
+    { name = "g7-openarm-hardware" },
+    { name = "g7-openarm-utils" },
+    { name = "mujoco" },
+    { name = "numpy" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "damiao-can", git = "https://github.com/umeow0716/damiao_can?subdirectory=python" },
+    { name = "g7-openarm-config", editable = "modules/g7_openarm_config" },
+    { name = "g7-openarm-hardware", editable = "modules/g7_openarm_hardware" },
+    { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
+    { name = "mujoco", specifier = ">=3.10.0" },
+    { name = "numpy" },
+]
+
+[[package]]
 name = "g7-openarm-utils"
 version = "0.1.0"
 source = { editable = "modules/g7_openarm_utils" }
@@ -608,9 +654,11 @@ dependencies = [
     { name = "g7-openarm-lowlevel" },
     { name = "g7-openarm-monitor" },
     { name = "g7-openarm-mujoco" },
+    { name = "g7-openarm-natnet" },
     { name = "g7-openarm-optitrack" },
     { name = "g7-openarm-pinnzoo" },
     { name = "g7-openarm-state-estimator" },
+    { name = "g7-openarm-sysid" },
     { name = "g7-openarm-utils" },
     { name = "g7-openarm-vr" },
     { name = "g7-openarm-wbc" },
@@ -634,9 +682,11 @@ requires-dist = [
     { name = "g7-openarm-lowlevel", editable = "modules/g7_openarm_lowlevel" },
     { name = "g7-openarm-monitor", editable = "modules/g7_openarm_monitor" },
     { name = "g7-openarm-mujoco", editable = "modules/g7_openarm_mujoco" },
+    { name = "g7-openarm-natnet", editable = "modules/g7_openarm_natnet" },
     { name = "g7-openarm-optitrack", editable = "modules/g7_openarm_optitrack" },
     { name = "g7-openarm-pinnzoo", editable = "modules/g7_openarm_pinnzoo" },
     { name = "g7-openarm-state-estimator", editable = "modules/g7_openarm_state_estimator" },
+    { name = "g7-openarm-sysid", editable = "modules/g7_openarm_sysid" },
     { name = "g7-openarm-utils", editable = "modules/g7_openarm_utils" },
     { name = "g7-openarm-vr", editable = "modules/g7_openarm_vr" },
     { name = "g7-openarm-wbc", editable = "modules/g7_openarm_wbc" },

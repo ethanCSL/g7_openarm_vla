@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 
 from g7_openarm_config.config import Topics
-from g7_openarm_utils.layout import LEFT_ARM_ENABLED, RIGHT_ARM_ENABLED
+from g7_openarm_utils.layout import BASE_ENABLED, LEFT_ARM_ENABLED, RIGHT_ARM_ENABLED
 
 HELP = (
     "status | home | pose N|next|prev | source NAME | wbc start | hold (wbc stop) | help | quit"
@@ -20,6 +20,8 @@ POSE_HELP = (
     "pose N | pose next | pose prev: step the arms through optitrack_poses.toml "
     "(0 = initial_pos); hold stops a move at any time"
 )
+
+KEY_HOLD_S = 0.6  # length of one `drive` pulse
 
 
 def _worker(module, function, kwargs, log):
@@ -43,12 +45,11 @@ def _stop(process):
 
 def keyboard_source(target_topic, joy_topic, ready, axes):
     """Line-mode keyboard drive. A pulse expires even if the console stalls."""
-    from control_base import KEY_AXES, KEY_HOLD_S
-
     from g7_openarm_config import dds_config
     from g7_openarm_idl import VRJoy
     from g7_openarm_mujoco.mujoco_node import load_hand_default_pose
     from g7_openarm_utils import ChannelFactoryInitialize, build_pub
+    from g7_openarm_vr.keyboard_joy import KEY_AXES
 
     ChannelFactoryInitialize(dds_config.domain_id, dds_config.interface)
     target = load_hand_default_pose()
@@ -96,6 +97,8 @@ class Console:
         self.failure = ""
         self.base_only = not (LEFT_ARM_ENABLED or RIGHT_ARM_ENABLED)
         self.sources = ("vr", "keyboard") if self.base_only else ("mujoco", "vr")
+        if BASE_ENABLED and not self.base_only:
+            self.sources += ("keyboard",)
         if LEFT_ARM_ENABLED and RIGHT_ARM_ENABLED and not remote:
             self.sources += ("hommi",)
 
@@ -244,9 +247,9 @@ class Console:
                 return False
             case ["help"]:
                 print(HELP, "| sources:", ", ".join(self.sources))
-                if self.base_only:
+                if "keyboard" in self.sources:
                     print("keyboard source: drive w/s/a/d/q/e (one timed pulse)")
-                else:
+                if not self.base_only:
                     print(POSE_HELP)
             case ["source", name]:
                 self.select(name)
@@ -289,6 +292,8 @@ class Console:
                             "wbc",
                             "g7_openarm_wbc.wbc_node",
                             is_vr=self.selected in ("vr", "keyboard"),
+                            # Keyboard driving: the arms ride along with the base.
+                            track_target=self.selected != "keyboard",
                             log_tracking=not self.sim or self.selected == "hommi",
                             target_topic=Topics.operator_target(self.prefix, self.selected),
                             joy_topic=Topics.operator_joy(self.prefix),

@@ -522,7 +522,10 @@ class G7OpenArmLQR():
         lowstate: "HGLowState_",
         odom: "Odom",
         target_ref: "Target",
+        base_velocity: npt.ArrayLike | None = None,
     ):
+        """base_velocity: optional fixed body [vx, vy, wz] (e.g. from a
+        joystick); the arms are then solved around that base motion."""
         lib_x = build_lib_x(self.model, lowstate, odom)
 
         state = self.task_state_from_x_lib(lib_x)
@@ -572,14 +575,18 @@ class G7OpenArmLQR():
         q0 = np.zeros(self.nu, dtype=np.float64)  # base inputs are unlimited
         q0[self.u_left_slice] = lib_x[self.left_arm_indices]
         q0[self.u_right_slice] = lib_x[self.right_arm_indices]
+        fixed = None
+        if BASE_ENABLED and base_velocity is not None:
+            fixed = np.full(self.nu, np.nan)
+            fixed[self.u_base_slice] = base_velocity
         u = self.mpc.solve(
             u_nom, F, mpc_weight,
             self.task_velocity_jacobian(state, Jkin),
-            q0=q0,
+            q0=q0, fixed=fixed,
         )
         if u is None:
             # QP fallback: still never drive a joint into its position limit.
-            u = np.clip(u_nom, *self.mpc.velocity_bounds(q0))
+            u = np.clip(u_nom, *self.mpc.bounds(q0, fixed))
         if not LEFT_ARM_ENABLED:
             u[self.u_left_slice]  = 0.0
         if not RIGHT_ARM_ENABLED:

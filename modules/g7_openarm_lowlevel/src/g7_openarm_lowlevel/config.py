@@ -21,6 +21,9 @@ class LowLevelConfig(BaseConfig):
     damping_ratio: dict[str, float]
     # Seconds without a new rt/lowstate before the lowlevel stops sending rt/lowcmd.
     lowstate_timeout: float
+    base_max_velocity: tuple[float, ...]
+    base_max_acceleration: tuple[float, ...]
+    base_max_jerk: tuple[float, ...]
     dds: DDSConfig
     wbclowcmd_timeout: float = 0.05
     # Joint speed [rad/s] of the `pose` moves (at most MAX_POSE_SPEED).
@@ -80,6 +83,16 @@ class LowLevelConfig(BaseConfig):
                 "lowlevel.damping_ratio must contain non-negative values"
             )
 
+        for name in ("base_max_velocity", "base_max_acceleration", "base_max_jerk"):
+            values = getattr(self, name)
+            if len(values) != 3 or any(
+                not math.isfinite(value) or value <= 0.0 for value in values
+            ):
+                raise ValueError(
+                    f"lowlevel.{name} must contain 3 positive finite values "
+                    f"[vx, vy, wz], got {values}"
+                )
+
     @property
     def interval(self) -> float:
         return 1.0 / self.hz
@@ -129,6 +142,9 @@ class LowLevelConfig(BaseConfig):
             lowstate_timeout=float(section["lowstate_timeout"]),
             wbclowcmd_timeout=float(section.get("wbclowcmd_timeout", 0.05)),
             pose_max_speed=float(section.get("pose_max_speed", DEFAULT_POSE_SPEED)),
+            base_max_velocity=tuple(map(float, section["base_max_velocity"])),
+            base_max_acceleration=tuple(map(float, section["base_max_acceleration"])),
+            base_max_jerk=tuple(map(float, section["base_max_jerk"])),
             dds=DDSConfig.from_mapping(data),
         )
 

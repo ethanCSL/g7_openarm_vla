@@ -27,14 +27,14 @@ can_fd = true
 base_ids            = [ 0x01, 0x05, 0x02, 0x06, 0x03, 0x07, 0x04, 0x08 ]
 base_direction      = [ -1.0,  1.0, -1.0, -1.0, -1.0,  1.0, -1.0, -1.0 ]
 left_arm_direction  = [ -1.0, -1.0,  1.0, -1.0,  1.0, -1.0, -1.0,  1.0, -1.0 ] # index -1 -> camera pitch 
-left_arm_offset     = [  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, -0.967 ]
+left_arm_offset     = [ -0.038720, -0.029946, -0.025750, 0.060431, 0.033379, -0.041009, 0.114263, 0.000000, -0.967000 ]
 right_arm_direction = [  1.0,  1.0,  1.0, -1.0,  1.0, -1.0,  1.0,  1.0, 1.0 ] # index -1 -> camera yaw
-right_arm_offset    = [ -0.052453, 0.016594, -0.048638, -0.000572, -0.047112, -0.006676, 0.022698, 0.0, 0.0597 ]
+right_arm_offset    = [ -0.035668, 0.011410, -0.071355, 0.000191, 0.078012, 0.013948, -0.003243, 0.000000, 0.059700 ]
 # Calibrated physical gripper motor positions [rad].
-left_gripper_open   = -1.774
-left_gripper_close  = -6.070
-right_gripper_open  =  2.240
-right_gripper_close = -2.635
+left_gripper_open   = -1.4139
+left_gripper_close  =  0.0307
+right_gripper_open  = -2.8433
+right_gripper_close = -1.4021
 # rt/lowcmd link to the controller computer
 cmd_timeout      = 0.05 # s without a new rt/lowcmd before the wheels stop and the joints hold
 resume_tolerance = 0.2  # rad, largest arm joint error a command may have when it starts or resumes moving the arms
@@ -55,15 +55,15 @@ damping_ratio = [ 0.8, 0.8, 0.8, 0.8, 0.9, 0.9, 0.9 ]
 wbclowcmd_timeout = 0.05 # seconds before stale WBC velocity requests are stopped
 lowstate_timeout = 0.05 # s without a new rt/lowstate before the lowlevel stops sending rt/lowcmd
 pose_max_speed = 0.2 # rad/s, joint speed of the console's `pose` moves (at most 0.3)
+base_max_velocity     = [ 0.30, 0.30, 0.50 ] # m/s, m/s, rad/s
+base_max_acceleration = [ 0.50, 0.50, 1.30 ] # m/s^2, m/s^2, rad/s^2
+base_max_jerk         = [ 2.50, 2.50, 6.50 ] # m/s^3, m/s^3, rad/s^3
 
 [state_estimator]
 hz = 100.0
 
 [wbc]
 hz = 100.0
-base_lpf_cutoff_hz = 3.0
-base_max_accel = 2.0 # m/s^2, rad/s^2: speeding up
-base_max_decel = 2.0 # m/s^2, rad/s^2: slowing down / reversing
 
 [mujoco]
 hz = 500.0
@@ -91,3 +91,11 @@ color_correction = true # lock camera WB + match dataset colors (calibration/cam
 
 [vr]
 hz = 50.0 # Target
+
+[natnet]
+server_ip = "127.0.0.1"   # Motive PC
+local_ip = "127.0.0.1"    # this PC, on the Motive network
+# Motive rigid body names -> rt/mocap fields
+base_link = "base_link"
+left_target = "left_target"
+right_target = "right_target"

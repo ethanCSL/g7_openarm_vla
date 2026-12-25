@@ -1,164 +1,151 @@
-"""Drive the real base from the keyboard instead of the Quest joysticks.
+"""Drive the real base from the keyboard (g7_openarm_vr.keyboard_joy).
 
-Same node set as real_base.py, except that the VR joystick forwarder and the
-monitor are replaced by one keyboard process that publishes rt/vrjoy (the
-monitor is dropped because it would also read /dev/tty and swallow the keys).
+Opens the operator console with the keyboard source (`drive w`, ...). With
+--auto: the real-robot node set of real_vr.py, with the Quest replaced by held
+keys for rt/vrjoy. Nothing publishes rt/target: WBC holds the hands where
+they start, relative to the base. The monitor is left out because it would
+also read the terminal.
 
-Keys (hold to move; a terminal has no key-up event, so each axis expires
-shortly after the last key repeat):
-    w / s   forward / backward
-    a / d   strafe left / right
-    q / e   rotate left / right
-    space   stop immediately
-    + / -   raise / lower the speed scale
-    Ctrl+C  quit
+Needs a control_mode with the base enabled (wbc, base-only, left-arm,
+right-arm).
 """
 
 import multiprocessing as mp
 import os
-import select
 import signal
 import sys
-import termios
 import time
-import tty
+from collections.abc import Callable
+from datetime import datetime
+from multiprocessing.context import SpawnProcess
+from pathlib import Path
 
-from g7_openarm_config.config import Topics
 from g7_openarm_config import general_config
-from g7_openarm_utils.layout import ControlMode
+from g7_openarm_utils.layout import BASE_ENABLED
 from g7_openarm_utils.process import parse_launch_args, prepare_remote_hardware
 
-from real_base import (
-    ensure_sudo,
-    run_hardware,
-    run_lowlevel,
-    run_mujoco,
-    run_state_estimator,
-    run_wbc,
-    stop_processes,
-)
+LOG_ROOT = Path("logs")
 
-KEY_HOLD_S = 0.6  # initial key-repeat delay is ~0.5 s, so bridge that gap
-PUBLISH_HZ = 50.0
-SCALE_STEP = 0.1
 
-# key -> (VRJoy field, value). WBC maps vx=ly, vy=-lx, wz=-rx.
-KEY_AXES = {
-    "w": ("ly", 1.0),
-    "s": ("ly", -1.0),
-    "a": ("lx", -1.0),  # strafe left  (vy > 0)
-    "d": ("lx", 1.0),  # strafe right
-    "q": ("rx", -1.0),  # rotate left  (wz > 0)
-    "e": ("rx", 1.0),  # rotate right
-}
-OPPOSITE = {"w": "s", "s": "w", "a": "d", "d": "a", "q": "e", "e": "q"}
+def build_log_path(folder_name: str) -> Path:
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return LOG_ROOT / folder_name / f"{timestamp}.log"
+
+
+def redirect_output_to_file(log_path: Path) -> None:
+    if general_config.debugging:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+
+        log_fd = os.open(
+            str(log_path),
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            0o644,
+        )
+
+        os.dup2(log_fd, 1)  # stdout
+        os.dup2(log_fd, 2)  # stderr
+
+        os.close(log_fd)
+    else:
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+
+        os.dup2(devnull_fd, 1)  # stdout
+        os.dup2(devnull_fd, 2)  # stderr
+
+        os.close(devnull_fd)
+
+
+def run_silently(target: Callable[[], None], folder_name: str) -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    log_path = build_log_path(folder_name)
+    redirect_output_to_file(log_path)
+    target()
+
+
+def run_mujoco() -> None:
+    from g7_openarm_mujoco.mujoco_node import main
+
+    run_silently(lambda: main(is_sim=False, is_vr=True, is_hommi=False), "mujoco")
+
+
+def run_hardware() -> None:
+    from g7_openarm_hardware.hardware_node import main
+
+    run_silently(main, "hardware")
+
+
+def run_lowlevel() -> None:
+    from g7_openarm_lowlevel.lowlevel_node import main
+
+    run_silently(lambda: main(initial=False), "lowlevel")
+
+
+def run_state_estimator() -> None:
+    from g7_openarm_state_estimator.odom_node import main
+
+    run_silently(main, "state-estimator")
+
+
+def run_wbc() -> None:
+    from g7_openarm_wbc.wbc_node import main
+
+    run_silently(lambda: main(is_vr=True, track_target=False), "wbc")
 
 
 def run_keyboard() -> None:
-    """Publish a default arm target plus keyboard-derived rt/vrjoy."""
+    # Ctrl+C is handled by the launcher; SIGTERM must still restore the terminal.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(0))
 
-    from unitree_sdk2py.core.channel import ChannelPublisher
+    from g7_openarm_vr.keyboard_joy import main
 
-    from g7_openarm_idl import Target, VRJoy
-    from g7_openarm_mujoco.mujoco_node import load_hand_default_pose
-    from g7_openarm_utils import ChannelFactoryInitialize
-    from g7_openarm_vr.config import config
+    main()
 
-    ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
 
-    target_pub = ChannelPublisher(Topics.target, Target)
-    target_pub.Init()
-    vrjoy_pub = ChannelPublisher(Topics.vrjoy, VRJoy)
-    vrjoy_pub.Init()
+def stop_processes(
+    processes: list[SpawnProcess],
+    timeout: float = 3.0,
+) -> None:
+    # send SIGTERM
+    for process in processes:
+        if process.is_alive():
+            process.terminate()
 
-    default_pose = load_hand_default_pose()
-    gripper = float(general_config.initial_gripper)
-    target = Target(
-        default_pose.left_target,
-        default_pose.right_target,
-        gripper,
-        gripper,
-        default_pose.look_at_point,
-    )
+    deadline = time.monotonic() + timeout
 
-    if not sys.stdout.isatty():
-        raise SystemExit("control_base.py needs an interactive terminal for keyboard input.")
-    fd = os.open("/dev/tty", os.O_RDONLY | os.O_NONBLOCK)
-    saved = termios.tcgetattr(fd)
-    tty.setcbreak(fd)  # no echo / line buffering; Ctrl+C still reaches the launcher
+    # wait for 3 seconds
+    for process in processes:
+        remaining = deadline - time.monotonic()
 
-    def restore() -> None:
-        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        if remaining > 0:
+            process.join(timeout=remaining)
 
-    def on_term(_signum: int, _frame: object) -> None:
-        restore()
-        sys.exit(0)
+    # send SIGKILL
+    for process in processes:
+        if process.is_alive():
+            print(f"Force killing {process.name}...")
+            process.kill()
 
-    signal.signal(signal.SIGTERM, on_term)
-
-    expires: dict[str, float] = {}  # key -> monotonic time its axis goes idle
-    scale = 0.5
-    period = 1.0 / PUBLISH_HZ
-    print(__doc__)
-
-    try:
-        while True:
-            now = time.monotonic()
-            while select.select([fd], [], [], 0)[0]:
-                chunk = os.read(fd, 64).decode(errors="ignore").lower()
-                if not chunk:
-                    break
-                for ch in chunk:
-                    if ch in KEY_AXES:
-                        expires.pop(OPPOSITE[ch], None)
-                        expires[ch] = now + KEY_HOLD_S
-                    elif ch == " ":
-                        expires.clear()
-                    elif ch in "+=":
-                        scale = min(1.0, scale + SCALE_STEP)
-                    elif ch in "-_":
-                        scale = max(SCALE_STEP, scale - SCALE_STEP)
-
-            axes = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0}
-            for key in [k for k, t in expires.items() if t <= now]:
-                del expires[key]
-            for key in expires:
-                field, value = KEY_AXES[key]
-                axes[field] += value * scale
-
-            target_pub.Write(target)
-            vrjoy_pub.Write(
-                VRJoy(
-                    lx=max(-1.0, min(1.0, axes["lx"])),
-                    ly=max(-1.0, min(1.0, axes["ly"])),
-                    rx=max(-1.0, min(1.0, axes["rx"])),
-                    ry=0.0,
-                )
-            )
-            sys.stdout.write(
-                f"\rscale={scale:.1f}  fwd={axes['ly']:+.2f} strafe={axes['lx']:+.2f} "
-                f"turn={axes['rx']:+.2f}   "
-            )
-            sys.stdout.flush()
-            time.sleep(period)
-    finally:
-        restore()
+    for process in processes:
+        process.join()
 
 
 def main() -> None:
     args = parse_launch_args("Drive the real base from the keyboard.", controller=True)
-    if ControlMode.parse(general_config.control_mode) is not ControlMode.BASE_ONLY:
+    if not BASE_ENABLED:
         raise SystemExit(
-            "scripts/control_base.py only runs with general.control_mode = 'base-only' "
-            f"(got {general_config.control_mode!r}); "
-            "use scripts/real_vr.py for the arms."
+            "scripts/control_base.py needs the base enabled in general.control_mode "
+            f"(wbc, base-only, left-arm or right-arm; got {general_config.control_mode!r})."
         )
+    if not sys.stdin.isatty():
+        raise SystemExit("scripts/control_base.py needs an interactive terminal.")
 
     if args.remote_hardware:
         prepare_remote_hardware()
     else:
         from g7_openarm_hardware.imu import find_mti_port
+        from real import ensure_sudo
 
         try:
             find_mti_port()
@@ -173,15 +160,17 @@ def main() -> None:
         from operator_console import run_console
 
         return run_console(sim=False, source="keyboard", remote=args.remote_hardware)
+
     ctx = mp.get_context("spawn")
 
     processes = [
         ctx.Process(target=run_mujoco, name="g7-mujoco-real"),
         ctx.Process(target=run_lowlevel, name="g7-lowlevel"),
         ctx.Process(target=run_state_estimator, name="g7-state-est"),
-        ctx.Process(target=run_wbc, name="g7-wbc"),
         ctx.Process(target=run_keyboard, name="g7-keyboard"),
+        ctx.Process(target=run_wbc, name="g7-wbc"),
     ]
+
     if not args.remote_hardware:
         processes.insert(1, ctx.Process(target=run_hardware, name="g7-hardware"))
 
