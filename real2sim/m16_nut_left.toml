@@ -1,0 +1,47 @@
+# The M16 nut again, with the bolt in the left hand instead of a fixture: the left arm gives way
+# too, and the bolt can slip in its pads.
+include = "m16_nut.toml"
+
+[[parameter]]
+name = "left_pad_friction"
+kind = "friction"
+between = ["left_pads", "bolt"]
+low = 0.25
+high = 1.50
+initial = 0.60
+
+[[parameter]]
+name = "left_pad_stiffness"      # the same pads as on the right: use what was found there
+kind = "stiffness"
+between = ["left_pads", "bolt"]
+low = 3.0e3
+high = 3.0e5
+initial = 3.0e4
+fixed = true
+
+[[parameter]]
+name = "left_grip_force"
+kind = "grip_force"
+hand = "left"
+low = 5.0
+high = 40.0
+initial = 15.0
+
+[[parameter]]                    # both arms have the same motors
+name = "wrist_friction"
+kind = "joint_friction"
+joints = ["R_5_joint", "R_6_joint", "R_7_joint", "L_5_joint", "L_6_joint", "L_7_joint"]
+low = 0.3
+high = 3.0
+initial = 1.0
+
+[[parameter]]
+name = "arm_friction"
+kind = "joint_friction"
+joints = [
+    "R_1_joint", "R_2_joint", "R_3_joint", "R_4_joint",
+    "L_1_joint", "L_2_joint", "L_3_joint", "L_4_joint",
+]
+low = 0.3
+high = 3.0
+initial = 1.0

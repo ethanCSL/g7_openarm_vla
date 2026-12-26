@@ -32,8 +32,11 @@ error in the URDF look like an offset of (mass x error) / slope. ``slope``,
 the gravity torque change per degree of the joint along its sweeps, says how
 much that is: J1-J4 see 0.02-0.1 Nm/deg, the wrist joints about 0.01, so
 wrist offsets are less certain than their standard deviations say. J1 of both
-arms turns about base_link y: a pitch of the base (odom) shifts both J1
-offsets alike, so only their difference is free of the IMU.
+arms turns about base_link y: a pitch of the base shifts both J1 offsets alike
+(a roll mostly J2, the two arms oppositely), and the sweeps cannot tell a tilt
+from offsets. The tilt must come from outside: rt/odom, which is the IMU's only
+when the base is driven and level otherwise, or a spirit level (``tilt_deg``,
+`joint_sweep.py --tilt ROLL PITCH`).
 """
 
 from __future__ import annotations
@@ -59,12 +62,40 @@ FIT_HZ = 25.0  # samples per second of sweep that go into the fit
 MIN_SPEED_RATIO = 0.5  # within a sweep, drop samples slower than this x its median speed
 STEP_RAD = 1e-4  # finite difference step for dG/d(offset)
 OFFSET_BOUND_RAD = np.deg2rad(15.0)
+MAX_TILT_DEG = 10.0  # a larger base tilt is a typing error
 
 # Verdicts.
 WEAK_SLOPE_NM_PER_DEG = 0.015
 OFFSET_STD_DEG = 0.5
 SCALE_TOLERANCE = 0.25
 MIN_SAMPLES = 50
+
+
+# --------------------------------------------------------------- base tilt
+
+
+def tilt_quat(roll_deg: float, pitch_deg: float) -> FloatArray:
+    """Base orientation (w x y z) of a tilt, in the convention of g7-sysid-fit --tilt.
+
+    Roll turns about body +x (positive: the left side, +y, is up), pitch about
+    body +y (positive: the front, +x, is down). Heading does not matter to gravity.
+    """
+    if not (abs(roll_deg) <= MAX_TILT_DEG and abs(pitch_deg) <= MAX_TILT_DEG):  # nan too
+        raise ValueError(
+            f"base tilt {roll_deg:g} {pitch_deg:g}: roll and pitch in degrees, "
+            f"at most {MAX_TILT_DEG:g}"
+        )
+    r, p = np.radians([roll_deg, pitch_deg]) / 2.0
+    cr, sr, cp, sp = np.cos(r), np.sin(r), np.cos(p), np.sin(p)
+    return np.array([cp * cr, cp * sr, sp * cr, -sp * sr])  # Ry(pitch) Rx(roll)
+
+
+def quat_tilt(quat: npt.ArrayLike) -> tuple[float, float]:
+    """(roll, pitch) in degrees of a base orientation w x y z, whatever its heading."""
+    w, x, y, z = np.asarray(quat, dtype=np.float64) / np.linalg.norm(quat)
+    roll = np.arctan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
+    pitch = np.arcsin(np.clip(2.0 * (w * y - x * z), -1.0, 1.0))
+    return float(np.degrees(roll)), float(np.degrees(pitch))
 
 
 # -------------------------------------------------------------------- model
@@ -465,8 +496,13 @@ def fit(
     arms: Sequence[str] = ARMS,
     fit_hz: float = FIT_HZ,
     model: GravityModel | None = None,
+    tilt_deg: tuple[float, float] | None = None,
 ) -> tuple[dict[str, ArmFit], Samples]:
-    """Fit offsets (1-based ``offset_joints``), scales and friction per arm."""
+    """Fit offsets (1-based ``offset_joints``), scales and friction per arm.
+
+    ``tilt_deg``: measured base (roll, pitch), see ``tilt_quat``; it replaces the
+    recorded rt/odom orientation. None: rt/odom, level where it is missing.
+    """
     if torque not in ("est", "cmd"):
         raise ValueError("torque must be 'est' (motor feedback) or 'cmd' (commanded)")
     tau_all = rec.tau if torque == "est" else rec.tau_cmd
@@ -477,9 +513,12 @@ def fit(
         raise ValueError("no single-joint sweep in the recording")
     model = model or GravityModel()
     rows = samples.rows
-    quat = rec.quat[rows]
-    level = ~np.all(np.isfinite(quat), axis=1)
-    quat = np.where(level[:, None], np.array([1.0, 0.0, 0.0, 0.0]), quat)
+    if tilt_deg is not None:
+        quat = np.tile(tilt_quat(*tilt_deg), (len(rows), 1))
+    else:
+        quat = rec.quat[rows]
+        level = ~np.all(np.isfinite(quat), axis=1)
+        quat = np.where(level[:, None], np.array([1.0, 0.0, 0.0, 0.0]), quat)
     ev = _Evaluator(model, rec.q[rows], rec.dq[rows], rec.grip[rows], quat)
     fitted = sorted({j - 1 for j in offset_joints})
 

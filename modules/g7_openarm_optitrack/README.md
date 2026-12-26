@@ -387,9 +387,18 @@ sticks somewhere inside its friction band.
 uv run scripts/joint_sweep.py plan            # ranges, gravity slope, time, collision and table check
 uv run scripts/joint_sweep.py run --sim       # the whole run in MuJoCo (recorded to logs/joint_sweep/sim/)
 # Thor running scripts/real_robot.py:
-G7_DDS_INTERFACE=$NIC uv run scripts/joint_sweep.py run --remote-hardware
+G7_DDS_INTERFACE=$NIC uv run scripts/joint_sweep.py run --remote-hardware --tilt 0.8 -1.2
 uv run scripts/joint_sweep.py analyze         # again, on the newest logs/joint_sweep/*-sweep.csv
+uv run scripts/joint_sweep.py analyze --tilt 0.8 -1.2   # with another base tilt
 ```
+
+`--tilt ROLL PITCH` is the base tilt in degrees, read off a spirit level before
+the run, in the convention of `g7-sysid-fit --tilt`: roll positive with the left
+side (+y) up, pitch positive with the front (+x) down. It replaces the
+orientation from `rt/odom`, which is always level when `control_mode` does not
+drive the base (`arm-only`). Leave it out in simulation. `analyze` does not
+remember the tilt of an earlier run: give it again. The report says which tilt
+was used (`base_tilt` in `.gravity.json`).
 
 What it prints per joint: the offset with its standard deviation (jackknife
 over the sweeps), the torque scale, the friction, the fit residual with and
@@ -411,8 +420,10 @@ How far to trust it:
 - At the base pose the hand's centre of mass lies nearly on the J5 axis, so the
   `[hold]` table of `joint_sweep.toml` bends the elbow and wrist while J5, J6
   and J7 sweep (`plan` prints the slope of every sweep).
-- Both J1 axes lie along base_link y: a base pitch (odom, IMU) shifts both J1
-  offsets alike. The report prints their mean; their difference is the joints'.
+- Both J1 axes lie along base_link y: a base pitch the fit does not know of
+  shifts both J1 offsets by minus that angle, and a roll shifts mostly J2 (the
+  two arms oppositely) and a little J1 and J4. The sweeps cannot
+  tell a tilt from offsets, so an error in `--tilt` goes straight into them. The report prints the mean J1 offset, the part a pitch error would give.
 - `--bias` also fits a torque offset per joint. It trades off against the zero
   offset unless a sweep covers a large part of the gravity curve, so it is off
   by default. `--torque cmd` fits the commanded torque instead of the motors'

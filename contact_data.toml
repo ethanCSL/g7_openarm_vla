@@ -1,0 +1,76 @@
+# OptiTrack recordings of bolt and nut assembly -> contact-model training data
+# (scripts/contact_data.py; modules/g7_openarm_contact/README.md).
+# Lengths in mm, angles in deg, times in s.
+
+[thread]
+# M16 for now. The pitch was not specified: 2.0 is the ISO coarse pitch of M16.
+# `calibrate` measures the lead from OptiTrack and warns when this is wrong.
+major = 16.0
+pitch = 2.0
+starts = 1            # lead = starts * pitch
+nut_height = 14.8     # measure the real nut: it sets the zero of the axial position
+axial_play = 0.24     # largest axial play of M16x2 6H/6g: (14.913 - 14.503) * tan(30 deg)
+radial_play = 0.21    # half the largest pitch-diameter clearance of 6H/6g
+engaged_tilt = 1.5    # a nut on its thread cannot tilt more than this
+
+[record]
+# Motive's rigid-body names; the base's and the grippers' are in [optitrack] of config.toml.
+bolt_body = "bolt"
+nut_body = "nut"
+bolt_held_by = "left" # or "fixture": where a recording does not say (`record --bolt`)
+
+[sync]
+hz = 100.0            # common time grid: rt/lowstate and rt/lowcmd run at 100 Hz
+max_lag = 0.10        # search range of the OptiTrack delay
+max_delay_std = 0.001 # a recording whose own motion fixes the delay less well is not used for it
+
+[clean]
+frozen_repeats = 3    # this many exact repeats of a pose: Motive lost the body (its noise never repeats)
+max_marker_error = 1.0 # mean marker error Motive reports per rigid body, where recorded
+outlier_window = 9    # frames
+outlier_mm = 1.0      # a frame further than this (and 5 robust sigma) from the local median is dropped
+outlier_deg = 1.5
+max_speed = 3.0       # m/s, a faster jump starts a run of wrong poses (swapped markers)
+max_turn_rate = 1500.0 # deg/s
+max_gap = 0.10        # longest dropout that is interpolated
+max_partner_gap = 0.50 # ... when a rigidly attached body stayed visible and the pair did not move
+partner_mm = 0.5      # "did not move": pair pose before and after the dropout
+partner_deg = 1.5
+
+[signals]
+use_torque = false    # true: motor torque residuals also count as evidence of contact
+torque_sigma = 4.0    # ... from this many sigma of the free-motion residual on
+grasp_open = 0.05     # gripper openness above the grasp's that counts as released
+baseline_mm = 2.0     # command offsets are measured where the nut is this far from contact
+
+[labels]
+s_sigma = 0.15        # axial position error, slow OptiTrack bias included
+lateral_sigma = 0.2   # sideways error of the nut axis at the bolt, OptiTrack bias included
+lead_sigma = 0.15     # how far an engaged nut's measured lead ratio may be from 1
+lead_half_windows = [0.05, 0.1, 0.2, 0.4, 0.8] # the shortest that measures the lead well enough is used
+lead_std_target = 0.2 # ... to this standard deviation of the lead ratio
+press_sigma = 2.0     # mm, least spread of the axial lag of a hand that touches nothing
+windup_deg = 3.0      # commanded minus measured rotation about the bolt axis: the nut is blocked
+windup_free_deg = 1.8 # ... enough once the free-motion model has taken the joints' friction off
+slip_windup_deg = 1.2 # ... enough when the nut or the bolt meanwhile turns in its gripper
+windup_sigma = 0.7
+stall_rate = 8.0      # deg/s, a nut slower than this is standing still
+switch_cost = 6.0     # nats a change of contact mode costs
+evidence_rate = 25.0  # independent observations per second (neighbouring samples share noise)
+slip_window = 0.10
+slip_deg = 1.0        # nut or bolt turning in its gripper, or the bolt tilting, per slip_window
+slip_mm = 0.35        # nut or bolt sliding in its gripper along the axis, per slip_window
+cross_tilt = 2.5      # tilt of a cross-threaded nut
+drop_mm = 0.5         # axial step while turning backwards: the thread starts met
+confirm_deg = 90.0    # forward turn on the thread that confirms the engagement
+success_turns = 1.0   # net turns on the thread for a successful trial
+review_confidence = 0.8 # trials with more doubt than this are listed for checking by eye
+
+[windows]
+history = 0.5
+horizon = 0.1
+stride = 0.05
+split = [0.7, 0.15, 0.15] # train, validation, test: shares of the trials
+seed = 0
+real2sim_stride = 0.5
+real2sim_horizon = 0.5

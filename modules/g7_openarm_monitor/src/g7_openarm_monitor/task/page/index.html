@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>雙臂操作台</title>
+    <meta
+      name="claude:search"
+      content="雙臂機器人收資料的操作台：開關 mocap、相機、手臂控制與錄檔程式，像 LeRobot 一樣開始、結束、重錄每次試驗，看 OptiTrack 剛體、手臂誤差、三台相機、立體位置與訊號曲線，回放剛錄完的試驗。"
+    />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <svg width="0" height="0" class="defs" aria-hidden="true">
+      <!-- Formulas set in LaTeX (the source is in data-tex) and drawn by MathJax, so the
+           page needs no network and no fonts. data-size: width, height, shift in ex. -->
+      <symbol id="m-q" data-tex="q" data-size="1.041 1.439 -0.439" viewBox="0 -442 460 636"><g stroke="currentColor" fill="currentColor" stroke-width="0" transform="scale(1,-1)"><g><g><path d="M33 157Q33 258 109 349T280 441Q340 441 372 389Q373 390 377 395T388 406T404 418Q438 442 450 442Q454 442 457 439T460 434Q460 425 391 149Q320 -135 320 -139Q320 -147 365 -148H390Q396 -156 396 -157T393 -175Q389 -188 383 -194H370Q339 -192 262 -192Q234 -192 211 -192T174 -192T157 -193Q143 -193 143 -185Q143 -182 145 -170Q149 -154 152 -151T172 -148Q220 -148 230 -141Q238 -136 258 -53T279 32Q279 33 272 29Q224 -10 172 -10Q117 -10 75 30T33 157ZM352 326Q329 405 277 405Q242 405 210 374T160 293Q131 214 119 129Q119 126 119 118T118 106Q118 61 136 44T179 26Q233 26 290 98L298 109L352 326Z"></path></g></g></g></symbol>
+      <symbol id="m-lag" data-tex="q_{\mathrm{cmd}}-q" data-size="7.936 1.758 -0.439" viewBox="0 -583 3507.6 777"><g stroke="currentColor" fill="currentColor" stroke-width="0" transform="scale(1,-1)"><g><g><g><path d="M33 157Q33 258 109 349T280 441Q340 441 372 389Q373 390 377 395T388 406T404 418Q438 442 450 442Q454 442 457 439T460 434Q460 425 391 149Q320 -135 320 -139Q320 -147 365 -148H390Q396 -156 396 -157T393 -175Q389 -188 383 -194H370Q339 -192 262 -192Q234 -192 211 -192T174 -192T157 -193Q143 -193 143 -185Q143 -182 145 -170Q149 -154 152 -151T172 -148Q220 -148 230 -141Q238 -136 258 -53T279 32Q279 33 272 29Q224 -10 172 -10Q117 -10 75 30T33 157ZM352 326Q329 405 277 405Q242 405 210 374T160 293Q131 214 119 129Q119 126 119 118T118 106Q118 61 136 44T179 26Q233 26 290 98L298 109L352 326Z"></path></g><g transform="translate(479,-150) scale(0.707)" data-mjx-texclass="ORD"><g data-mjx-texclass="ORD"><g><path d="M370 305T349 305T313 320T297 358Q297 381 312 396Q317 401 317 402T307 404Q281 408 258 408Q209 408 178 376Q131 329 131 219Q131 137 162 90Q203 29 272 29Q313 29 338 55T374 117Q376 125 379 127T395 129H409Q415 123 415 120Q415 116 411 104T395 71T366 33T318 2T249 -11Q163 -11 99 53T34 214Q34 318 99 383T250 448T370 421T404 357Q404 334 387 320Z"></path><path d="M41 46H55Q94 46 102 60V68Q102 77 102 91T102 122T103 161T103 203Q103 234 103 269T102 328V351Q99 370 88 376T43 385H25V408Q25 431 27 431L37 432Q47 433 65 434T102 436Q119 437 138 438T167 441T178 442H181V402Q181 364 182 364T187 369T199 384T218 402T247 421T285 437Q305 442 336 442Q351 442 364 440T387 434T406 426T421 417T432 406T441 395T448 384T452 374T455 366L457 361L460 365Q463 369 466 373T475 384T488 397T503 410T523 422T546 432T572 439T603 442Q729 442 740 329Q741 322 741 190V104Q741 66 743 59T754 49Q775 46 803 46H819V0H811L788 1Q764 2 737 2T699 3Q596 3 587 0H579V46H595Q656 46 656 62Q657 64 657 200Q656 335 655 343Q649 371 635 385T611 402T585 404Q540 404 506 370Q479 343 472 315T464 232V168V108Q464 78 465 68T468 55T477 49Q498 46 526 46H542V0H534L510 1Q487 2 460 2T422 3Q319 3 310 0H302V46H318Q379 46 379 62Q380 64 380 200Q379 335 378 343Q372 371 358 385T334 402T308 404Q263 404 229 370Q202 343 195 315T187 232V168V108Q187 78 188 68T191 55T200 49Q221 46 249 46H265V0H257L234 1Q210 2 183 2T145 3Q42 3 33 0H25V46H41Z" transform="translate(444,0)"></path><path d="M376 495Q376 511 376 535T377 568Q377 613 367 624T316 637H298V660Q298 683 300 683L310 684Q320 685 339 686T376 688Q393 689 413 690T443 693T454 694H457V390Q457 84 458 81Q461 61 472 55T517 46H535V0Q533 0 459 -5T380 -11H373V44L365 37Q307 -11 235 -11Q158 -11 96 50T34 215Q34 315 97 378T244 442Q319 442 376 393V495ZM373 342Q328 405 260 405Q211 405 173 369Q146 341 139 305T131 211Q131 155 138 120T173 59Q203 26 251 26Q322 26 373 103V342Z" transform="translate(1277,0)"></path></g></g></g></g><g transform="translate(2047.3,0)"><path d="M84 237T84 250T98 270H679Q694 262 694 250T679 230H98Q84 237 84 250Z"></path></g><g transform="translate(3047.6,0)"><path d="M33 157Q33 258 109 349T280 441Q340 441 372 389Q373 390 377 395T388 406T404 418Q438 442 450 442Q454 442 457 439T460 434Q460 425 391 149Q320 -135 320 -139Q320 -147 365 -148H390Q396 -156 396 -157T393 -175Q389 -188 383 -194H370Q339 -192 262 -192Q234 -192 211 -192T174 -192T157 -193Q143 -193 143 -185Q143 -182 145 -170Q149 -154 152 -151T172 -148Q220 -148 230 -141Q238 -136 258 -53T279 32Q279 33 272 29Q224 -10 172 -10Q117 -10 75 30T33 157ZM352 326Q329 405 277 405Q242 405 210 374T160 293Q131 214 119 129Q119 126 119 118T118 106Q118 61 136 44T179 26Q233 26 290 98L298 109L352 326Z"></path></g></g></g></symbol>
+      <symbol id="m-x" data-tex="x" data-size="1.294 1.025 -0.025" viewBox="0 -442 572 453"><g stroke="currentColor" fill="currentColor" stroke-width="0" transform="scale(1,-1)"><g><g><path d="M52 289Q59 331 106 386T222 442Q257 442 286 424T329 379Q371 442 430 442Q467 442 494 420T522 361Q522 332 508 314T481 292T458 288Q439 288 427 299T415 328Q415 374 465 391Q454 404 425 404Q412 404 406 402Q368 386 350 336Q290 115 290 78Q290 50 306 38T341 26Q378 26 414 59T463 140Q466 150 469 151T485 153H489Q504 153 504 145Q504 144 502 134Q486 77 440 33T333 -11Q263 -11 227 52Q186 -10 133 -10H127Q78 -10 57 16T35 71Q35 103 54 123T99 143Q142 143 142 101Q142 81 130 66T107 46T94 41L91 40Q91 39 97 36T113 29T132 26Q168 26 194 71Q203 87 217 139T245 247T261 313Q266 340 266 352Q266 380 251 392T217 404Q177 404 142 372T93 290Q91 281 88 280T72 278H58Q52 284 52 289Z"></path></g></g></g></symbol>
+      <symbol id="m-y" data-tex="y" data-size="1.109 1.464 -0.464" viewBox="0 -442 490 647"><g stroke="currentColor" fill="currentColor" stroke-width="0" transform="scale(1,-1)"><g><g><path d="M21 287Q21 301 36 335T84 406T158 442Q199 442 224 419T250 355Q248 336 247 334Q247 331 231 288T198 191T182 105Q182 62 196 45T238 27Q261 27 281 38T312 61T339 94Q339 95 344 114T358 173T377 247Q415 397 419 404Q432 431 462 431Q475 431 483 424T494 412T496 403Q496 390 447 193T391 -23Q363 -106 294 -155T156 -205Q111 -205 77 -183T43 -117Q43 -95 50 -80T69 -58T89 -48T106 -45Q150 -45 150 -87Q150 -107 138 -122T115 -142T102 -147L99 -148Q101 -153 118 -160T152 -167H160Q177 -167 186 -165Q219 -156 247 -127T290 -65T313 -9T321 21L315 17Q309 13 296 6T270 -6Q250 -11 231 -11Q185 -11 150 11T104 82Q103 89 103 113Q103 170 138 262T173 379Q173 380 173 381Q173 390 173 393T169 400T158 404H154Q131 404 112 385T82 344T65 302T57 280Q55 278 41 278H27Q21 284 21 287Z"></path></g></g></g></symbol>
+      <symbol id="m-z" data-tex="z" data-size="1.052 1.025 -0.025" viewBox="0 -442 465 453"><g stroke="currentColor" fill="currentColor" stroke-width="0" transform="scale(1,-1)"><g><g><path d="M347 338Q337 338 294 349T231 360Q211 360 197 356T174 346T162 335T155 324L153 320Q150 317 138 317Q117 317 117 325Q117 330 120 339Q133 378 163 406T229 440Q241 442 246 442Q271 442 291 425T329 392T367 375Q389 375 411 408T434 441Q435 442 449 442H462Q468 436 468 434Q468 430 463 420T449 399T432 377T418 358L411 349Q368 298 275 214T160 106L148 94L163 93Q185 93 227 82T290 71Q328 71 360 90T402 140Q406 149 409 151T424 153Q443 153 443 143Q443 138 442 134Q425 72 376 31T278 -11Q252 -11 232 6T193 40T155 57Q111 57 76 -3Q70 -11 59 -11H54H41Q35 -5 35 -2Q35 13 93 84Q132 129 225 214T340 322Q352 338 347 338Z"></path></g></g></g></symbol>
+    </svg>
+
+    <header>
+      <h1>雙臂操作台</h1>
+      <p id="source"></p>
+      <p id="stopped" hidden><span id="stopped-at"></span><button type="button" id="live">回到即時</button></p>
+      <p id="recorder" role="status" hidden></p>
+      <button type="button" id="usual" hidden>還原版面</button>
+      <p id="role"></p>
+    </header>
+
+    <section id="alerts" aria-live="polite" aria-label="需要注意的事"></section>
+    <p id="problem" role="alert" hidden></p>
+
+    <main>
+      <section data-panel="collect" id="collect" aria-label="收資料">
+        <h2 class="bar">收資料<span id="count"></span></h2>
+        <div class="fill">
+          <p class="big" id="phase"></p>
+          <div class="meter"><i id="phase-bar"></i></div>
+          <p id="hint"></p>
+          <button type="button" id="main"></button>
+          <div class="buttons">
+            <button type="button" id="redo"></button>
+            <button type="button" id="pause"></button>
+            <button type="button" id="finish">停止<kbd>Esc</kbd></button>
+          </div>
+          <form id="settings">
+            <label class="wide">任務<input name="task" maxlength="500" list="tasks" placeholder="自己填，會跟每筆資料一起存" /></label>
+            <datalist id="tasks"></datalist>
+            <label>次數<input name="trials" type="number" min="1" max="1000" value="20" /></label>
+            <label>每次最長<input name="trial_s" type="number" min="3" max="600" value="60" /><i>秒</i></label>
+            <label>重設場景<input name="reset_s" type="number" min="0" max="3600" value="30" /><i>秒</i></label>
+            <label class="wide">備註<input name="note" maxlength="500" /></label>
+          </form>
+        </div>
+      </section>
+
+      <section data-panel="programs" aria-label="程式">
+        <h2 class="bar">程式</h2>
+        <ul id="program-list" class="fill"></ul>
+      </section>
+
+      <section data-panel="status" aria-label="狀態">
+        <div id="figures" class="bar fill">
+          <div>
+            <h2>追蹤到的剛體</h2>
+            <p class="big" id="tracked"></p>
+            <p class="note" id="tracked-note"></p>
+          </div>
+          <div title="OptiTrack 看到的手，和用關節角算出來的手，相差多遠。手動得快時，OptiTrack 的延遲也會算進來">
+            <h2>Mocap 與關節角相差</h2>
+            <p class="big" id="apart"></p>
+            <p class="note" id="apart-note"></p>
+          </div>
+          <div title="命令和實際角度差最多的關節">
+            <h2>最大關節誤差 <x-math name="lag"></x-math></h2>
+            <p class="big" id="behind"></p>
+            <p class="note" id="behind-note"></p>
+          </div>
+          <div>
+            <h2>最大馬達力矩</h2>
+            <p class="big" id="torque"></p>
+            <p class="note" id="torque-note"></p>
+          </div>
+        </div>
+      </section>
+
+      <section data-panel="scene" aria-label="立體圖">
+        <div class="bar">
+          <h2>立體圖</h2>
+          <button type="button" class="chip" data-view="all" aria-pressed="true">全景</button>
+          <button type="button" class="chip" data-view="close" id="close" aria-pressed="false"></button>
+        </div>
+        <div class="fill canvas">
+          <canvas id="scene" role="img" aria-label="手臂與每個剛體的立體位置，可拖曳旋轉"></canvas>
+        </div>
+        <p class="note legend">手臂依關節角畫，十字是 mocap，<i></i>是兩者的差</p>
+      </section>
+
+      <section data-panel="mocap" aria-label="剛體表">
+        <h2 class="bar">Mocap 剛體</h2>
+        <div class="fill">
+          <table id="body-table">
+            <thead>
+              <tr>
+                <th></th>
+                <th scope="col">名稱</th>
+                <th scope="col">頻率</th>
+                <th scope="col" title="最近 7 秒裡 Motive 有追蹤到的比例">追蹤</th>
+                <th scope="col"><x-math name="x"></x-math></th>
+                <th scope="col"><x-math name="y"></x-math></th>
+                <th scope="col"><x-math name="z"></x-math></th>
+                <th scope="col" class="need" title="打勾的剛體看不到時會警告，也不會開始錄">必要</th>
+              </tr>
+            </thead>
+            <tbody id="bodies"></tbody>
+          </table>
+          <p class="note">位置以底座為原點，單位 mm。OptiTrack 驅動送出的剛體都會自動出現，也都會錄下來。</p>
+        </div>
+      </section>
+
+      <section data-panel="signals" aria-label="曲線與關節">
+        <div class="bar tabs" role="tablist">
+          <button type="button" role="tab" data-group="signals" data-tab="curves-tab" aria-selected="true">曲線</button>
+          <button type="button" role="tab" data-group="signals" data-tab="joints-tab" aria-selected="false">關節</button>
+          <select id="span" aria-label="時間範圍"></select>
+        </div>
+        <div id="curves-tab" class="tab fill">
+          <div id="pick" role="group" aria-label="要看的曲線"></div>
+          <div class="plot"><canvas id="curves" role="img" aria-label="曲線與訊號中斷的時間軸"></canvas></div>
+          <output id="hover"></output>
+        </div>
+        <div id="joints-tab" class="tab fill" hidden>
+          <section class="arm" id="left" aria-label="左臂">
+            <h3><i class="dot"></i>左臂</h3>
+            <div class="joint head">
+              <span></span><span>角度 <x-math name="q"></x-math></span
+              ><span>誤差 <x-math name="lag"></x-math></span>
+            </div>
+            <div class="joints"></div>
+            <p class="grip"></p>
+          </section>
+          <section class="arm" id="right" aria-label="右臂">
+            <h3><i class="dot"></i>右臂</h3>
+            <div class="joint head">
+              <span></span><span>角度 <x-math name="q"></x-math></span
+              ><span>誤差 <x-math name="lag"></x-math></span>
+            </div>
+            <div class="joints"></div>
+            <p class="grip"></p>
+          </section>
+        </div>
+      </section>
+
+      <section data-panel="cameras" aria-label="相機">
+        <h2 class="bar">相機</h2>
+        <div id="pictures" class="fill"></div>
+      </section>
+
+      <section data-panel="lists" aria-label="試驗與事件">
+        <div class="bar tabs" role="tablist">
+          <button type="button" role="tab" data-group="lists" data-tab="trials" aria-selected="true">試驗</button>
+          <button type="button" role="tab" data-group="lists" data-tab="events" aria-selected="false">事件</button>
+          <small id="kept"></small>
+        </div>
+        <ol id="trials" class="fill"></ol>
+        <ol id="events" class="fill" hidden></ol>
+      </section>
+
+      <div id="handles"></div>
+      <p id="ghost" hidden></p>
+    </main>
+
+    <footer id="player" hidden>
+      <button type="button" id="back" hidden>回到即時</button>
+      <select id="trial" aria-label="選擇試驗" hidden></select>
+      <button id="play" type="button">播放</button>
+      <input id="seek" type="range" min="0" step="1" value="0" aria-label="時間" />
+      <output id="clock"></output>
+      <select id="speed" aria-label="速度">
+        <option value="0.25">0.25 倍</option>
+        <option value="0.5">0.5 倍</option>
+        <option value="1" selected>1 倍</option>
+        <option value="2">2 倍</option>
+        <option value="4">4 倍</option>
+      </select>
+    </footer>
+
+    <dialog id="output" aria-labelledby="output-name">
+      <h2 id="output-name"></h2>
+      <div id="terminal">
+        <p id="terminal-where"></p>
+        <code id="terminal-command"></code><button type="button" id="copy">複製</button>
+      </div>
+      <pre id="output-text"></pre>
+      <button type="button" id="close-output">關閉</button>
+    </dialog>
+    <script src="core.js"></script>
+    <script src="robot.js"></script>
+    <script src="scene.js"></script>
+    <script src="curves.js"></script>
+    <script src="console.js"></script>
+    <script src="layout.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

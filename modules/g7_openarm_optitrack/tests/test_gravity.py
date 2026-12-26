@@ -20,7 +20,9 @@ from g7_openarm_optitrack.gravity import (
     hardware_offsets,
     planned_slopes,
     plot,
+    quat_tilt,
     report_lines,
+    tilt_quat,
 )
 from g7_openarm_optitrack.sweep import SweepSpec, make_plan
 from g7_openarm_optitrack.torque_log import TorqueRecording
@@ -59,14 +61,13 @@ def sweep_plan(joints=(1, 2, 3, 4)):
     return make_plan(spec, *allowed_range())
 
 
-def recording(model, *, joints=(1, 2, 3, 4), noise=0.02, seed=0, pitch_deg=0.0):
+def recording(model, *, joints=(1, 2, 3, 4), noise=0.02, seed=0, roll_deg=0.0, pitch_deg=0.0):
     """Sweeps of ``joints`` at 0.2 rad/s, 50 Hz; torque k G(q_true) + f sign(dq) + noise,
     angles reported as q_true - offset."""
     rng = np.random.default_rng(seed)
     t, q_true = walk(np.vstack([initial_arm_positions(), sweep_plan(joints).poses]), 50.0, 0.2)
     dq = np.gradient(q_true, t, axis=0)
-    half = np.radians(pitch_deg) / 2.0
-    quat = np.array([np.cos(half), 0.0, np.sin(half), 0.0])  # about base y
+    quat = tilt_quat(roll_deg, pitch_deg)
     g = model.torques(q_true, dq, quat=quat)
     tau = SCALE * g + FRICTION * np.sign(np.round(dq, 6)) + rng.normal(0.0, noise, g.shape)
     n = len(t)
@@ -166,6 +167,49 @@ def test_a_tilted_base_is_taken_from_odom(model):
     assert np.degrees(common_j1(fits)) == pytest.approx(expected, abs=1e-6)
 
 
+def test_tilt_convention():
+    # that of g7-sysid-fit --tilt: roll > 0 lifts the left (+y), pitch > 0 lowers the front (+x)
+    from scipy.spatial.transform import Rotation
+
+    def up(quat, axis):
+        return Rotation.from_quat(quat, scalar_first=True).apply(axis)[2]
+
+    left, front = [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]
+    assert up(tilt_quat(2.0, 0.0), left) == pytest.approx(np.sin(np.radians(2.0)))
+    assert up(tilt_quat(0.0, 2.0), front) == pytest.approx(-np.sin(np.radians(2.0)))
+    expected = Rotation.from_euler("y", -1.2, degrees=True) * Rotation.from_euler(
+        "x", 0.8, degrees=True
+    )
+    np.testing.assert_allclose(
+        Rotation.from_quat(tilt_quat(0.8, -1.2), scalar_first=True).as_matrix(),
+        expected.as_matrix(),
+        atol=1e-12,
+    )
+    assert quat_tilt(tilt_quat(0.8, -1.2)) == pytest.approx((0.8, -1.2))
+    heading = Rotation.from_euler("z", 70.0, degrees=True) * expected
+    assert quat_tilt(heading.as_quat(scalar_first=True)) == pytest.approx((0.8, -1.2))
+    for bad in ((0.0, 30.0), (float("nan"), 0.0)):
+        with pytest.raises(ValueError, match="base tilt"):
+            tilt_quat(*bad)
+
+
+def test_a_measured_tilt_replaces_odom(model):
+    rec = recording(model, noise=0.0, roll_deg=0.8, pitch_deg=-1.2)
+    # what arm-only records: a level rt/odom, whatever the base does
+    level = TorqueRecording(**{**rec.__dict__, "quat": np.tile([1.0, 0, 0, 0], (len(rec), 1))})
+    truth = np.array([OFFSET_DEG[:4], OFFSET_DEG[7:11]])
+
+    def error(**kwargs):
+        fits, _ = fit(level, offset_joints=(1, 2, 3, 4), model=model, **kwargs)
+        return np.array([np.degrees(fits[a].offset[:4]) for a in ("left", "right")]) - truth
+
+    np.testing.assert_allclose(error(tilt_deg=(0.8, -1.2)), 0.0, atol=0.05)
+    without = error()
+    np.testing.assert_allclose(without[:, 0].mean(), 1.2, atol=0.2)  # minus the pitch, on both J1
+    assert np.all(np.abs(without[:, 1]) > 0.5)  # the roll, on J2
+    assert np.all(np.abs(error(tilt_deg=(0.8, 1.2))[:, 0]) > 2.0)  # wrong sign: twice as bad
+
+
 def test_weak_and_wrong_joints_are_flagged():
     fa = ArmFit(arm="left", offset_joints=(5, 6), bias_fitted=False)
     fa.samples[:] = [0, 0, 0, 0, 400, 400, 20]
@@ -231,7 +275,7 @@ def test_csv_round_trip_and_analyze_script(model, noisy, tmp_path, capsys):
     module_spec = importlib.util.spec_from_file_location("joint_sweep_script", script_path)
     script = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(script)
-    args = Namespace(offset_joints=(1, 2, 3, 4), bias=False, torque="est", fit_hz=25.0)
+    args = Namespace(offset_joints=(1, 2, 3, 4), bias=False, torque="est", fit_hz=25.0, tilt=None)
     fits = script.analyze([path], args)
     out = capsys.readouterr().out
     assert "J1 of both arms" in out and "left_arm_offset" in out
@@ -244,3 +288,24 @@ def test_csv_round_trip_and_analyze_script(model, noisy, tmp_path, capsys):
         )
         np.testing.assert_allclose(new, old + change, atol=1e-6)
     assert path.with_suffix(".gravity.png").exists()
+    assert "LEVEL" in out and report["base_tilt"]["source"] == "assumed level"
+
+    args.tilt = [0.0, 1.5]  # as argparse gives it
+    tilted = script.analyze([path], args)
+    assert "from --tilt: roll +0.00, pitch +1.50" in capsys.readouterr().out
+    report = json.loads(path.with_suffix(".gravity.json").read_text())
+    assert report["base_tilt"] == {"source": "--tilt", "roll_deg": 0.0, "pitch_deg": 1.5}
+    shift = np.degrees(tilted["left"].offset[0] - fits["left"].offset[0])
+    assert shift == pytest.approx(1.5, abs=0.2)  # J1 turns about -y
+
+
+def test_tilt_is_refused_before_anything_moves(capsys):
+    script_path = REPO / "scripts" / "joint_sweep.py"
+    module_spec = importlib.util.spec_from_file_location("joint_sweep_script", script_path)
+    script = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(script)
+    with pytest.raises(SystemExit, match="simulated base"):
+        script.main(["run", "--sim", "--tilt", "0.8", "-1.2"])
+    with pytest.raises(SystemExit):
+        script.main(["analyze", "--tilt", "0", "80"])
+    assert "at most 10" in capsys.readouterr().err

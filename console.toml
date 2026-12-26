@@ -1,0 +1,33 @@
+# The operator console (scripts/task_monitor.py console): what its page can start, and the
+# defaults of a recording session. See modules/g7_openarm_monitor/README.md.
+# No task is configured here: every rigid body that the OptiTrack driver publishes shows up by
+# itself; the driver publishes those listed under rigid_bodies: in its own parameter file. The
+# names of the base's and the grippers' bodies are in [optitrack] of config.toml, the cameras'
+# serial numbers and the kind of head camera in [hommi].
+
+[mocap]
+# The OptiTrack driver on this computer: the files to source, then package and launch file.
+setup = ["/opt/ros/humble/setup.bash", "~/test/mocap_ws/install/setup.bash"]
+launch = ["mocap_optitrack_driver", "optitrack2.launch.py"]
+# Warn when OptiTrack sees a gripper this far [mm] from where the joint angles put it: a marker
+# was knocked, a joint zero is off, or the calibration is old.
+off_mm = 30
+
+[robot]
+# scripts/real_robot.py on the robot computer (Thor), started over ssh. "" = the page only
+# shows whether it runs, and you start it on Thor yourself. ssh and sudo must work there
+# without a password: nobody can type one.
+ssh = ""              # e.g. "user@192.168.0.102"
+directory = "~/g7_openarm_vla"
+interface = "enP3p6s0"
+
+[cameras]
+fps = 30
+size = [640, 480]     # D435i colour. The ZED 2 gives its rectified left eye, 960 x 576
+
+[session]
+# As in LeRobot: this many trials, each stopped after trial_s at the latest, with reset_s
+# in between to put the parts back. The page can change them.
+trials = 20
+trial_s = 60
+reset_s = 30

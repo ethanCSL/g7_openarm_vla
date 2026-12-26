@@ -1,0 +1,168 @@
+# M16 nut on its bolt. Another assembly task is another file like this one: README.md.
+include = "robot.toml"
+
+[task]
+name = "m16_nut"
+moving = "nut"
+fixed = "bolt"
+moving_hand = "right"
+
+# A part's mating frame: z the way the moving part goes, out of its leading face and into the
+# fixed part. The models below have their z axis the other way, towards the bolt's tip.
+[parts.nut]
+usd = "m16_thread/assets/m16x2/nut.usd"
+mating_point = [0.0, 0.0, 0.0]   # leading face
+mating_axis = [0.0, 0.0, -1.0]
+fold = 6                         # hexagon: the pads lie flat on it
+flat_angle = 0.0
+finger_at = 0.0114               # m, finger joints with the pads on the flats
+
+[parts.bolt]
+usd = "m16_thread/assets/m16x2/bolt.usd"
+mating_point = [0.0, 0.0, 0.040] # end face
+mating_axis = [0.0, 0.0, -1.0]
+fold = 6
+flat_angle = 0.0
+finger_at = 0.0114
+
+[coupling]
+kind = "helix"
+lead = 2.0        # mm per turn. The pitch of the real thread is not confirmed yet
+pitch = 2.0
+phase = 0.0       # mm, s - lead / 360 turn of the two models when they are on the thread
+mated_modes = [2, 3]             # contact modes engaged and jammed of g7_openarm_contact
+
+[fields]          # where a processed trial of g7_openarm_contact keeps what is needed here
+moving_pose = "nut_pose"
+fixed_pose = "bolt_pose"
+moving_in_right = "nut_in_right"
+fixed_in_left = "bolt_in_left"
+grasped = "grasped"
+valid = "valid"
+filled = "filled"
+mode = "mode"
+
+[windows]
+hz = 100.0
+length = 0.5
+burn_in = 0.1
+stride = 0.25
+min_tracked = 0.6
+average = 0.05
+
+# chi^2 = sum((r - mean)^2) / noise^2 + mean^2 / (bias^2 + noise^2 / n) per channel and window.
+# The scales are what a replay with the right parameters is still off by: OptiTrack's noise, the
+# robot's zero positions and friction that is not the same everywhere.
+[residuals.position]
+source = "mating"
+channels = ["s", "x", "y"]
+noise = 0.15      # mm
+bias = 0.50
+apart = 8.0       # half a metre of arm turns 0.1 deg into 1 mm while nothing guides the nut
+
+[residuals.rotation]
+source = "mating"
+channels = ["tilt_x", "tilt_y", "turn"]
+noise = 0.30      # deg
+bias = 0.60
+apart = 2.0
+
+[residuals.slide]
+source = "grasp"
+channels = ["s"]
+noise = 0.15
+bias = 0.50
+
+[residuals.slip]
+source = "grasp"
+channels = ["turn"]
+noise = 0.30
+bias = 1.00
+
+[residuals.joints]
+source = "joints"
+channels = [1, 2, 3, 4, 5, 6, 7]
+noise = 0.08
+bias = 0.20
+
+[sim]
+dt = 0.002
+pad_damping = 50.0
+
+[[parameter]]
+name = "thread_friction"
+kind = "friction"
+between = ["nut", "bolt"]
+low = 0.05
+high = 0.40
+initial = 0.15
+
+[[parameter]]
+name = "pad_friction"
+kind = "friction"
+between = ["right_pads", "nut"]
+low = 0.25
+high = 1.50
+initial = 0.60
+
+[[parameter]]
+name = "pad_stiffness"
+kind = "stiffness"
+between = ["right_pads", "nut"]
+low = 3.0e3
+high = 3.0e5
+initial = 3.0e4
+
+[[parameter]]
+name = "clearance"
+kind = "clearance"
+between = ["nut", "bolt"]
+scale = "linear"
+low = -0.03       # mm on every flank. 0.01 mm here is 0.023 mm of axial play
+high = 0.10
+initial = 0.0
+
+[[parameter]]
+name = "grip_force"
+kind = "grip_force"
+hand = "right"
+low = 5.0
+high = 40.0
+initial = 15.0
+
+[[parameter]]
+name = "wrist_friction"
+kind = "joint_friction"
+joints = ["R_5_joint", "R_6_joint", "R_7_joint"]
+low = 0.3
+high = 3.0
+initial = 1.0
+
+[[parameter]]
+name = "arm_friction"
+kind = "joint_friction"
+joints = ["R_1_joint", "R_2_joint", "R_3_joint", "R_4_joint"]
+low = 0.3
+high = 3.0
+initial = 1.0
+
+[[parameter]]
+name = "delay"
+kind = "delay"
+scale = "linear"
+low = 0.0
+high = 0.030
+initial = 0.010
+
+# Only for the simulator without surfaces (--sim mujoco): the coupling as a formula.
+[mujoco]
+model = "modules/g7_openarm_mujoco/src/g7_openarm_mujoco/model/g7_openarm.xml"
+across = 24.0
+length = 14.8
+axial_play = 0.129
+radial_play = 0.112
+tilt_play = 0.5
+radius = 7.35     # mm, half the pitch diameter
+flank = 30.0      # deg
+touch = 2.085     # mm, from the models: s with the nut resting on the thread start
+climb = 0.67

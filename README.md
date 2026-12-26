@@ -263,6 +263,25 @@ Recordings, calibrations and figures go to `logs/optitrack/`. Network diagram,
 driver setup, every key and troubleshooting:
 [`modules/g7_openarm_optitrack/README.md`](modules/g7_openarm_optitrack/README.md).
 
+`scripts/contact_data.py` records bolt and nut assembly with OptiTrack (it only listens)
+and turns the recordings into contact-model training data, offline. Try it on synthetic
+recordings with `uv run scripts/contact_data.py demo`; see
+[`modules/g7_openarm_contact/README.md`](modules/g7_openarm_contact/README.md).
+
+`scripts/real2sim.py` replays those recordings in Isaac Sim or MuJoCo, never on the robot, and
+searches for the friction, stiffness and clearance that make the replays match. The assembly task
+is a file in `real2sim/`; see
+[`modules/g7_openarm_real2sim/README.md`](modules/g7_openarm_real2sim/README.md).
+
+### Operator console
+
+`scripts/task_monitor.py console` is a browser page for collecting data of any task: it
+starts and stops the OptiTrack driver, the cameras, the recorder and the arms' controller
+instead of one terminal each, records trials with LeRobot's keys, and shows the cameras,
+every rigid body that the OptiTrack driver publishes, and the arms. Its panels can be moved
+and resized. It is not a safety device. `live` only watches. Without a robot, open the page
+that `uv run scripts/task_monitor.py demo --out demo.html` writes; see
+[`modules/g7_openarm_monitor/README.md`](modules/g7_openarm_monitor/README.md).
 
 ## HoMMI deployment
 

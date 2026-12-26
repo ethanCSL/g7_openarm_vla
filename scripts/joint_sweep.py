@@ -4,6 +4,7 @@
     uv run scripts/joint_sweep.py run --sim                  # the whole thing in MuJoCo
     G7_DDS_INTERFACE=$NIC uv run scripts/joint_sweep.py run --remote-hardware
     uv run scripts/joint_sweep.py analyze [recording.csv]    # fit again, offline
+    ... run --remote-hardware --tilt 0.8 -1.2                # base roll, pitch [deg]
 
 `run` starts the controllers like real.py / sim.py (with --remote-hardware the
 hardware interface runs on Thor: scripts/real_robot.py), homes the arms to
@@ -28,6 +29,11 @@ a torque scale k_j and friction f_j per joint. It prints the offsets with their
 jackknife standard deviations, how strongly gravity turned each joint, and the
 change to Thor's config.toml; <time>-sweep.gravity.json and .gravity.png go
 next to the recording. Nothing is changed on the robot.
+
+--tilt ROLL PITCH (degrees, the convention of g7-sysid-fit) gives the fit the
+base tilt read off a spirit level. Without it the fit uses rt/odom, which is
+level whenever the base is not driven (arm-only); a base pitch then shows up as
+a J1 offset of the same size (opposite sign) on both arms, a roll mostly as J2.
 """
 
 from __future__ import annotations
@@ -380,6 +386,8 @@ def _recording_path(sim: bool) -> Path:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    if args.sim and args.tilt is not None:
+        raise SystemExit("--tilt is the real base's: the simulated base stands level")
     spec_path, spec = _load_spec(args)
     speed = _speed(spec)
     plan = _make_plan(spec)
@@ -527,6 +535,33 @@ def _print_hardware_offsets(fits) -> dict:
     return out
 
 
+def _base_tilt(rec, tilt: tuple[float, float] | None) -> dict:
+    """Print and return the base tilt the fit uses and where it comes from."""
+    from g7_openarm_optitrack.gravity import quat_tilt
+
+    ok = np.all(np.isfinite(rec.quat), axis=1)
+    odom = quat_tilt(np.median(rec.quat[ok], axis=0)) if ok.any() else None
+    if tilt is not None:
+        roll, pitch = tilt
+        source = "--tilt"
+        print(f"  base tilt from --tilt: roll {roll:+.2f}, pitch {pitch:+.2f} deg", end="")
+        print("" if odom is None else f" (rt/odom said {odom[0]:+.2f}, {odom[1]:+.2f}: not used)")
+    elif odom is None or max(map(abs, odom)) < 1e-3:
+        roll = pitch = 0.0
+        source = "assumed level"
+        print(
+            "  base taken as LEVEL (rt/odom carries no tilt). If a spirit level says otherwise,\n"
+            "  fit again with --tilt ROLL PITCH: a base pitch looks like a J1 offset on both arms"
+        )
+    else:
+        roll, pitch = odom
+        source = "rt/odom"
+        print(f"  base tilt from rt/odom: roll {roll:+.2f}, pitch {pitch:+.2f} deg (median)")
+        if not ok.all():
+            print(f"  {int((~ok).sum())} samples without rt/odom: base taken as level there")
+    return {"source": source, "roll_deg": roll, "pitch_deg": pitch}
+
+
 def analyze(paths: list[Path], args: argparse.Namespace) -> dict:
     from g7_openarm_optitrack.gravity import (
         REPORT_LEGEND,
@@ -546,13 +581,12 @@ def analyze(paths: list[Path], args: argparse.Namespace) -> dict:
     rec = _concat(recs)
     if len(rec) < 10:
         raise SystemExit(f"{', '.join(map(str, paths))}: too few samples ({len(rec)})")
-    no_odom = ~np.all(np.isfinite(rec.quat), axis=1)
     print(
         f"\nfitting {len(rec)} samples of {', '.join(p.name for p in paths)}, torque "
         f"{'motor feedback (tau_est)' if args.torque == 'est' else 'commanded (rt/lowcmd)'}"
     )
-    if no_odom.any():
-        print(f"  {int(no_odom.sum())} samples without rt/odom: base taken as level there")
+    tilt = tuple(args.tilt) if args.tilt is not None else None
+    base_tilt = _base_tilt(rec, tilt)
     started = time.monotonic()
     fits, samples = fit(
         rec,
@@ -560,6 +594,7 @@ def analyze(paths: list[Path], args: argparse.Namespace) -> dict:
         bias=args.bias,
         torque=args.torque,
         fit_hz=args.fit_hz,
+        tilt_deg=tilt,
     )
     for arm, s in samples.arms.items():
         print(f"  {arm}: {len(s.pos)} samples in {len(s.sweeps)} single-joint sweeps")
@@ -573,8 +608,8 @@ def analyze(paths: list[Path], args: argparse.Namespace) -> dict:
     if j1 is not None:
         print(
             "\nJ1 of both arms turns about base_link y: their mean offset "
-            f"{np.degrees(j1):+.2f} deg is also what a base pitch (odom/IMU) of that size\n"
-            "gives; their difference is the joints' alone."
+            f"{np.degrees(j1):+.2f} deg is also what an error of that size in the base pitch\n"
+            f"({base_tilt['source']}) gives (opposite sign); it does not change their difference."
         )
     hardware = _print_hardware_offsets(fits) if args.offset_joints else {}
     flagged = sum(len(f.notes) for f in fits.values())
@@ -587,6 +622,7 @@ def analyze(paths: list[Path], args: argparse.Namespace) -> dict:
         "model": "tau = scale * G_urdf(q + offset) + friction * sign(dq)"
         + (" + bias" if args.bias else ""),
         "torque": args.torque,
+        "base_tilt": base_tilt,
         "offset_convention": "true joint angle = reported angle + offset",
         "arms": {arm: f.to_dict() for arm, f in fits.items()},
         "common_j1_offset_deg": None if j1 is None else float(np.degrees(j1)),
@@ -652,6 +688,14 @@ def _add_analysis_args(p: argparse.ArgumentParser) -> None:
         help="est: the motors' torque feedback (default); cmd: the torque rt/lowcmd asked for",
     )
     p.add_argument(
+        "--tilt",
+        type=float,
+        nargs=2,
+        metavar=("ROLL", "PITCH"),
+        help="base tilt [deg] from a spirit level, instead of rt/odom: roll > 0 left side up, "
+        "pitch > 0 front down",
+    )
+    p.add_argument(
         "--fit-hz", type=float, default=25.0, help="samples per second of sweep used (default 25)"
     )
 
@@ -692,6 +736,13 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_analyze)
 
     args = parser.parse_args(argv)
+    if getattr(args, "tilt", None) is not None:
+        from g7_openarm_optitrack.gravity import tilt_quat
+
+        try:
+            tilt_quat(*args.tilt)  # refuse a bad value before the arms move
+        except ValueError as exc:
+            parser.error(str(exc))
     return args.func(args)
 
 

@@ -1,0 +1,13 @@
+# The G7 as every task file uses it (include = "robot.toml"). Paths are below the asset folder,
+# ~/g7_openarm_isaac on csl.
+
+[robot]
+package = "g7_isaac_import"
+urdf = "g7_isaac_import/model/urdf/g7_openarm_isaac.urdf"
+hands = { left = "L_tcp", right = "R_tcp" }
+pads = { left = ["L_link8_L", "L_link8_R"], right = ["R_link8_L", "R_link8_R"] }
+fingers = { left = ["L_8_L_joint", "L_8_R_joint"], right = ["R_8_L_joint", "R_8_R_joint"] }
+stroke = 0.045               # m a finger travels from closed (openness 0) to open (1)
+closing_axis = [1.0, 0.0, 0.0] # of the TCP: the way the pads close
+kp_max = 500.0               # the Damiao MIT command carries no more
+kd_max = 5.0
