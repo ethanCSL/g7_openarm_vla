@@ -1,0 +1,48 @@
+# The 16 mm peg of real2sim/peg_in_hole.toml, pushed 22 mm into its hole. README.md explains the
+# sections; what is not here has the default in settings.py.
+task = "../real2sim/peg_in_hole.toml"
+holder = "fixture"
+start = [-6.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+[correction]
+size = [6.0, 6.0, 6.0, 4.0, 4.0, 0.0]     # mm, deg; a round peg need not turn
+rate = [15.0, 15.0, 15.0, 8.0, 8.0, 0.0]
+
+[guard]
+near = -4.0
+lead = [6.0, 5.0, 5.0, 4.0, 4.0, 20.0]
+budget = [35.0, 20.0, 20.0, 3.0, 3.0, 1.5]    # N, N m; with 25 N many pegs stop half way in
+
+[errors]
+policy = [0.0, 3.5, 3.5, 1.5, 1.5, 0.0]    # mm, deg at most: about four in ten succeed
+
+[goal]
+depth = 22.0
+seconds = 9.0
+
+# Drawn between these for every episode: what the identification found, give or take what it was
+# not sure of. Names from the task file.
+[parameters]
+hole_friction = [0.12, 0.35]
+pad_friction = [0.6, 1.1]
+pad_stiffness = [1.0e4, 4.0e4]
+clearance = [0.0, 0.06]
+grip_force = [14.0, 22.0]
+wrist_friction = [0.8, 2.0]
+arm_friction = [0.6, 1.4]
+delay = [0.002, 0.015]
+
+# The stand-in for the frozen policy. programme.Move, one after the other, [low, high] is drawn.
+[[moves]]
+seconds = 0.3
+
+[[moves]]
+seconds = [0.4, 0.7]
+s = -1.0
+
+[[moves]]                 # the arm's friction leaves it some mm off after a start; let it settle
+seconds = [0.4, 0.8]
+
+[[moves]]
+seconds = [1.2, 2.0]
+s = 26.0

@@ -99,9 +99,21 @@ def _ordered(path: Path, name: str, t: np.ndarray) -> np.ndarray:
     return t
 
 
-def load(path: str | Path, every_body: bool = False) -> RawRecording:
+def load_meta(path: str | Path) -> dict[str, Any]:
+    """Only what a recording says about itself."""
+    with np.load(path, allow_pickle=False) as f:
+        if "meta" not in f.files:
+            raise ValueError(f"{path}: not a contact recording (no meta)")
+        return json.loads(str(f["meta"]))
+
+
+def load(
+    path: str | Path, every_body: bool = False, parts: dict[str, str] | None = None
+) -> RawRecording:
     """``every_body``: all rigid bodies in the file, whatever they are, for a recording of any
-    task. Otherwise the ones of BODIES, of which the bolt and the nut must be there."""
+    task. Otherwise the ones of BODIES, of which the bolt and the nut must be there. ``parts``:
+    what else those two may be called, {"bolt": "hole", "nut": "peg"}; that name goes first, as
+    a recording of the console holds everything Motive saw."""
     path = Path(path)
     with np.load(path, allow_pickle=False) as f:
         data = {k: f[k] for k in f.files}
@@ -113,13 +125,17 @@ def load(path: str | Path, every_body: bool = False) -> RawRecording:
     bodies: tuple[str, ...] = BODIES
     if every_body:
         bodies = tuple(k[6:-2] for k in data if k.startswith("mocap_") and k.endswith("_t"))
+    called = {} if every_body or parts is None else parts
     for body in bodies:
-        if f"mocap_{body}_t" in data:
-            t = _ordered(path, f"mocap_{body}_t", data[f"mocap_{body}_t"])
-            pose = _checked(path, f"mocap_{body}_pose", t, data[f"mocap_{body}_pose"], 7)
-            mocap[body] = BodyTrack(t, pose, data.get(f"mocap_{body}_error"))
+        name = called.get(body, body)
+        name = name if f"mocap_{name}_t" in data else body
+        if f"mocap_{name}_t" in data:
+            t = _ordered(path, f"mocap_{name}_t", data[f"mocap_{name}_t"])
+            pose = _checked(path, f"mocap_{name}_pose", t, data[f"mocap_{name}_pose"], 7)
+            mocap[body] = BodyTrack(t, pose, data.get(f"mocap_{name}_error"))
     if not every_body and not {"bolt", "nut"} <= set(mocap):
-        raise ValueError(f"{path}: the rigid bodies bolt and nut are missing")
+        lost = [called.get(body, body) for body in ("bolt", "nut") if body not in mocap]
+        raise ValueError(f"{path}: the rigid bodies {' and '.join(lost)} are missing")
 
     def stream(name: str, widths: dict[str, int]) -> RobotStream | None:
         if f"{name}_t" not in data:

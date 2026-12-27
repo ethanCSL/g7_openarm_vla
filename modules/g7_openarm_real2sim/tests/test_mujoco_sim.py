@@ -39,14 +39,17 @@ def sim(request: pytest.FixtureRequest) -> Iterator[mujoco_sim.MujocoSimulator]:
     made.close()
 
 
-def held(what: Task, depth: float, turn: float, push: float, ticks: int = 40) -> Batch:
-    """The part in the hand and in the fixed one; the hand turns by ``turn`` deg and is told to
-    go ``push`` mm along the axis."""
+def held(
+    what: Task, depth: float, turn: float, push: float, ticks: int = 40, at: float | None = None
+) -> Batch:
+    """The part in the hand and in the fixed one, turned by ``at`` deg or, without it, as its
+    thread wants it; the hand turns by ``turn`` deg and is told to go ``push`` mm along the axis."""
     kin = ArmKinematics(toy.REPO / toy.URDF, "R_tcp")
     H, q = kin.fk(toy.WORK), np.r_[toy.HOME, toy.WORK]
     front = H @ poses.from_mating([what.held_at, 0, 0, 0, 0, 0])
     c = what.coupling
     angle = (depth - c.phase) / c.lead * 360.0 if c.kind == "helix" else 0.0
+    angle = angle if at is None else at
     hole = front @ poses.inv(poses.from_mating([depth, 0, 0, 0, 0, angle]))
     pushed = kin.ik(H @ poses.from_mating([push, 0, 0, 0, 0, 0]), toy.WORK)
     goal = np.tile(np.r_[toy.HOME, pushed], (ticks, 1))
@@ -110,6 +113,39 @@ def test_the_coupling_leads(sim: mujoco_sim.MujocoSimulator) -> None:
         assert abs(went) < 0.3
 
 
+@pytest.mark.parametrize(("at", "caught"), [(-75.0, True), (-35.0, False)])
+def test_the_nut_drops_onto_the_thread_where_the_starts_meet(
+    sim: mujoco_sim.MujocoSimulator, at: float, caught: bool
+) -> None:
+    what = sim.task
+    if what.coupling.kind != "helix":
+        pytest.skip("only a thread has a start")
+    shape = sim.shape
+    assert shape.meets == -45.0
+    values = {k: v for k, v in what.space.values(what.space.initial()[None]).items()}
+    values["wrist_friction"] = np.array([0.3])
+    batch = held(what, 1.3, 90.0, 3.0, ticks=80, at=at)
+    c = coordinates(what, batch, sim.run(batch, values))[0]
+    assert c[-1, 5] > at + 40.0
+    before = c[:, 5] < shape.meets - 5.0
+    assert np.all(c[before, 0] < shape.touch + 0.1)  # it rests on the end of the bolt
+    off = c[-1, 0] - what.coupling.lead / 360.0 * c[-1, 5] - what.coupling.phase
+    off -= what.coupling.pitch * np.round(off / what.coupling.pitch)
+    assert (abs(off) < 0.25) == caught
+
+
+def test_the_rehearsal_has_the_thread_start_of_the_simulation() -> None:
+    what = load(NUT)
+    start = rehearsal.thread_start(what)
+    assert np.degrees(start["phase"]) == pytest.approx(-45.0)
+    assert start["touch"] == pytest.approx(1.75)  # on the helix, at that angle
+    assert rehearsal.first_turn_finds(what) == pytest.approx((-10.0, 60.0))
+    before = replace(what, mujoco={"touch": 2.085, "climb": 0.67})  # as without ``meets``
+    start = rehearsal.thread_start(before)
+    assert start["touch"] == pytest.approx(2.085)
+    assert np.degrees(start["phase"]) == pytest.approx(375.3)
+
+
 def test_friction_holds_the_peg_and_not_the_nut_in_place(
     sim: mujoco_sim.MujocoSimulator,
 ) -> None:
@@ -122,6 +158,29 @@ def test_friction_holds_the_peg_and_not_the_nut_in_place(
         assert abs(c[-1, 0] - c[0, 0]) < 0.3
     else:
         assert c[-1, 0] - c[0, 0] > 1.0
+
+
+def test_a_part_waved_about_beside_the_other_one(sim: mujoco_sim.MujocoSimulator) -> None:
+    """It meets nothing, although it is level with the end of the other one, and does not creep
+    in the hand."""
+    what = sim.task
+    batch = held(what, -4.0, 0.0, 0.0, ticks=80)
+    t = np.arange(80) / 100.0
+    batch.command["q"][0, :, 11:] += np.radians(15.0) * np.sin(2 * np.pi * 1.5 * t)[:, None]
+    values = {k: v for k, v in what.space.values(what.space.initial()[None]).items()}
+    out = []
+    for beside in (0.06, 0.5):
+        there = batch.fixed.copy()
+        there[0, :3, 3] += beside * there[0, :3, 0]
+        out.append(sim.run(replace(batch, fixed=there), values))
+    np.testing.assert_allclose(out[0].q, out[1].q, atol=1e-9)
+    kin = ArmKinematics(toy.REPO / toy.URDF, "R_tcp")
+    q, moving = out[0].q[0], out[0].moving[0]
+    assert np.degrees(np.ptp(q[:, 13])) > 15.0
+    in_hand = np.stack(
+        [(poses.inv(kin.fk(a[7:])) @ m)[:3, 3] for a, m in zip(q, moving, strict=True)]
+    )
+    assert 1e3 * np.linalg.norm(in_hand - in_hand[10], axis=1)[10:].max() < 1.0
 
 
 def test_same_replay_same_answer(sim: mujoco_sim.MujocoSimulator) -> None:
@@ -159,7 +218,7 @@ def test_rehearsal_to_cost(name: str, tmp_path: Path) -> None:
             programmes,
             {k: np.full(n, v) for k, v in truth.items()},
             rehearsal.hole_in_base(kin, what),
-            np.array([-20.0, -50.0])[:n],
+            np.array([40.0, 10.0])[:n],  # both turn the nut past the start of the thread
             np.ones((n, 14)),
         )
         played.save(tmp_path / "played.npz")

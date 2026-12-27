@@ -359,7 +359,13 @@ Older files without them still load, with offsets 0. `dynamic`, `plot` and the
 evaluation after `solve` apply the offsets of the calibration they use.
 
 This only estimates. It changes nothing on the robot: the motor zeros, Thor's
-bus offsets and `config.toml` stay as they are. An offset also absorbs what the
+bus offsets and `config.toml` stay as they are. To put the result to use, `solve`
+prints the two lines `left_arm_offset = [...]` and `right_arm_offset = [...]`
+(the offsets of this computer's `config.toml`, corrected) to paste into
+`[hardware]` of `config.toml` **on both computers**. Then restart
+`real_robot.py`, record `static` once more, and solve it **without**
+`--joint-offsets`: the calibration made before the change still holds the
+offsets, and used with the corrected robot it would count them twice. An offset also absorbs what the
 model lacks that looks like one (link lengths, gravity bending the arm, gear
 backlash), so compare offsets from different pose sets before trusting one.
 

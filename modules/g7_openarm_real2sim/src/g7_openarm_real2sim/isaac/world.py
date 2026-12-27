@@ -11,6 +11,14 @@ clearance       the rest offset of the fixed part, negative for more room.
 grip_force      the fingers' springs are kept stretched by it, equally on both.
 joint_friction  a factor on what joint_params.json says, static, dynamic and viscous.
 delay           every replay reads its commands that much later.
+
+A residual's push is an external force on both parts, given anew in every step, and so is its
+brake: a bristle between the parts that bends as they move and slips at the force it is given.
+A joint with a drive would be the solver's own dry friction, and it works on a part that is let
+go. In a hand it does nothing: a nut has a thousandth of the hand's inertia, and in the 64
+iterations of a step the solver gets no torque through it. The bristle on a part that light would
+rattle where the part slips in the hand, so its moments of inertia are raised to what the time
+step can follow, still far below the hand's.
 """
 
 from __future__ import annotations
@@ -32,12 +40,14 @@ from g7_openarm_real2sim import poses
 from g7_openarm_real2sim.params import Parameter
 from g7_openarm_real2sim.programme import Programme
 from g7_openarm_real2sim.rehearsal import HOME, Host, Played
+from g7_openarm_real2sim.residual import BRAKES, Acting, Answer, Probe, Residual, Trace
 from g7_openarm_real2sim.simulator import COMMANDS, Batch, Motion, command_rows
 from g7_openarm_real2sim.task import HANDS, Task
 
 ARM = [f"{side}_{j}_joint" for side in "LR" for j in range(1, 8)]
 CONTACT_OFFSET = 5e-4  # m, threads need it small
 AWAY = 3.0  # m, where the parts wait for a moment so that no old contact lives on
+BRISTLE = ((3e4, 10.0), (20.0, 0.05))  # BRAKES: N/m and N s/m, N m/rad and N m s/rad
 
 
 def _robot_module(task: Task, assets: Path) -> Any:
@@ -156,6 +166,43 @@ class IsaacWorld:
             )
         self.pad_shapes = {h: self._shapes(task.robot.pads[h]) for h in HANDS}
         self.grip = {h: torch.zeros(size, device=self.device) for h in HANDS}
+        self.mating_axis = self.tensor(task.parts[task.fixed].mating_frame[:3, 2])
+        self.bristle, self.damper = self.tensor(BRISTLE).T
+        self.bent = torch.zeros((size, len(BRAKES)), device=self.device)
+        if task.residual is not None and "turn" in task.residual.brakes:
+            for part in self.gripping.values():
+                view = self.parts["moving" if part == task.moving else "fixed"].root_physx_view
+                inertias = view.get_inertias()
+                inertias[:, [0, 4, 8]] += 4.0 * BRISTLE[BRAKES.index("turn")][0] * self.dt**2
+                view.set_inertias(inertias, torch.arange(size))
+
+    # ------------------------------------------------------------ what a residual adds
+
+    def _add(self, answer: Answer) -> None:
+        """A residual's answer, for the next step only."""
+        z = self._frame(self.pose("fixed"))[:, :3, :3] @ self.mating_axis
+        moving, fixed = (
+            self.parts[p].root_physx_view.get_velocities().view(self.size, 2, 3) @ z[..., None]
+            for p in ("moving", "fixed")
+        )
+        rate = (moving - fixed)[..., 0]  # (size, 2) m/s along and rad/s about the axis: BRAKES
+        # A bristle between the parts: it bends as they move and slips where it would pull more.
+        self.bent = self.bent + rate * self.dt
+        most = answer.brake
+        self.bent = torch.clamp(self.bent, -most / self.bristle, most / self.bristle)
+        rub = -torch.clamp(self.bristle * self.bent + self.damper * rate, -most, most)
+        force, torque = answer.force + rub[:, :1] * z, answer.torque + rub[:, 1:] * z
+        ids = torch.arange(self.size, dtype=torch.int32, device=self.device)
+        for name, sign in (("moving", 1.0), ("fixed", -1.0)):
+            if self.parts[name].cfg.spawn.rigid_props.kinematic_enabled:
+                continue
+            self.parts[name].root_physx_view.apply_forces_and_torques_at_position(
+                force_data=sign * force,
+                torque_data=sign * torque,
+                position_data=answer.point + self.origin,
+                indices=ids,
+                is_global=True,
+            )
 
     # ------------------------------------------------------------ parameters
 
@@ -293,10 +340,12 @@ class IsaacWorld:
             else:
                 self.target[:, ids] = torch.where(on[:, None], press, self.target[:, ids])
 
-    def step(self) -> None:
+    def step(self, answer: Answer | None = None) -> None:
         fingers = self.fingers["left"] + self.fingers["right"]
         self.robot.set_joint_position_target(self.target[:, fingers], joint_ids=fingers)
         self.scene.write_data_to_sim()
+        if answer is not None:
+            self._add(answer)
         self.sim.step(render=False)
         self.scene.update(self.dt)
 
@@ -310,9 +359,16 @@ class IsaacWorld:
 
     # ------------------------------------------------------------ replay
 
-    def run(self, batch: Batch, values: Mapping[str, np.ndarray]) -> Motion:
-        n = len(batch)
+    def run(
+        self,
+        batch: Batch,
+        values: Mapping[str, np.ndarray],
+        residual: Residual | None = None,
+        probe: Probe | None = None,
+    ) -> Motion:
+        task, n = self.task, len(batch)
         self.set_parameters(values)
+        self.bent[:] = 0.0
         self.put(
             self._all(batch.q),
             self._all(batch.dq),
@@ -328,18 +384,39 @@ class IsaacWorld:
         every = round(1.0 / batch.hz / self.dt)
         closed = dict.fromkeys(self.gripping, True)
         seen = [(self.joints().clone(), self.pose("moving"), self.pose("fixed"))]
+        acting, answer = None, None
+        if residual is not None:
+            if probe is not None:
+                probe = Probe(self._all(probe.extra), probe.ticks)
+            assert batch.lever is not None
+            lever = self._all(batch.lever)
+            acting = Acting(residual, torch, lever, batch.hz, probe, self.tensor)
+            mates = [self.tensor(task.parts[p].mating_frame) for p in (task.moving, task.fixed)]
         for k in range((batch.ticks - 1) * every):
             a, b, share = command_rows(k * self.dt, self.dt, self.delay[:n], batch)
             a, b, part = self._rows(a), self._rows(b), self.tensor(self._all(share))[:, None]
-            self.robot.drive(
-                *(command[c][rows, a] * (1 - part) + command[c][rows, b] * part for c in COMMANDS)
-            )
+            told = [command[c][rows, a] * (1 - part) + command[c][rows, b] * part for c in COMMANDS]
+            self.robot.drive(*told)
             self.hold(closed)
-            self.step()
+            if acting is not None and k % every == 0:
+                q_now, moving, fixed = seen[-1]
+                at = self._frame(moving) @ mates[0], self._frame(fixed) @ mates[1]
+                answer = acting(at[0], at[1], q_now, told[0])
+            self.step(answer)
             if (k + 1) % every == 0:
                 seen.append((self.joints().clone(), self.pose("moving"), self.pose("fixed")))
         q, moving, fixed = (torch.stack(x, 1)[:n] for x in zip(*seen))  # noqa: B905
-        return Motion(q.double().cpu().numpy(), self._matrix(moving), self._matrix(fixed))
+        trace = None
+        if acting is not None:
+            trace = Trace.of(acting, n, lambda x: x.double().cpu().numpy())
+        return Motion(q.double().cpu().numpy(), self._matrix(moving), self._matrix(fixed), trace)
+
+    @staticmethod
+    def _frame(pose: torch.Tensor) -> torch.Tensor:
+        """(N, 4, 4) of (N, 7), on the same device."""
+        T = torch.zeros((len(pose), 4, 4), device=pose.device)
+        T[:, :3, :3], T[:, :3, 3], T[:, 3, 3] = matrix_from_quat(pose[:, 3:]), pose[:, :3], 1.0
+        return T
 
     # ------------------------------------------------------------ rehearsal
 

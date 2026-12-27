@@ -1,0 +1,4 @@
+# The contact model of the 16 mm peg. What is not here has the default of the class named in
+# modules/g7_openarm_dynamics/src/g7_openarm_dynamics/settings.py.
+task = "../real2sim/peg_in_hole.toml"
+holder = "fixture"

@@ -187,6 +187,20 @@ class Placer:
         lever = body[:3, 3] - kin.fk(q[arm])[:3, 3]
         return np.concatenate([twist[:3] + np.cross(twist[3:], lever), twist[3:]])
 
+    def lever(self, q: np.ndarray, point: np.ndarray, held_by: str) -> np.ndarray:
+        """(6, 14) m/s and rad/s of ``point``, which goes along with the moving part's hand, per
+        rad/s of every joint; seen from the hand ``held_by`` when that holds the fixed part."""
+        out = np.zeros((6, 14))
+        for hand, sign in ((self.task.moving_hand, 1.0), (held_by, -1.0)):
+            if hand == "fixture":
+                continue
+            arm = slice(0, 7) if hand == "left" else slice(7, 14)
+            J = self.kin[hand].jacobian(q[arm])
+            away = point - self.kin[hand].fk(q[arm])[:3, 3]
+            out[:3, arm] = sign * (J[:3] + np.cross(J[3:].T, away).T)
+            out[3:, arm] = sign * J[3:]
+        return out
+
     def batch(
         self, trials: Sequence[Trial], windows: Sequence[Window]
     ) -> tuple[Batch, list[Placement]]:
@@ -198,7 +212,8 @@ class Placer:
                 f"the flats of the {task.fixed} are {worst:.1f} deg off the pads that hold it: "
                 "turn them in its model against the thread (parts.<name>.flat_angle)"
             )
-        opening, moving_v, fixed_v = [], [], []
+        opening, moving_v, fixed_v, levers = [], [], [], []
+        tip = task.parts[task.moving].mating_frame[:, 3]
         command: dict[str, list[np.ndarray]] = {k: [] for k in COMMANDS}
         for w, p in zip(windows, placed, strict=True):
             trial = trials[w.trial]
@@ -211,6 +226,7 @@ class Placer:
                 hands[HANDS.index(trial.held_by)] = task.parts[task.fixed].finger_at + START_GAP
                 fixed_v[-1] = self.velocity(trial.held_by, p.q, dq, p.fixed)
             opening.append(hands)
+            levers.append(self.lever(p.q, (p.moving @ tip)[:3], trial.held_by))
             for k in COMMANDS:
                 rows = trial.command[k][w.start - lead : w.stop]
                 command[k].append(rows + p.shift if k == "q" else rows)
@@ -230,6 +246,7 @@ class Placer:
                 command=stacked,
                 lead=lead,
                 hz=task.windows.hz,
+                lever=np.stack(levers),
             ),
             placed,
         )

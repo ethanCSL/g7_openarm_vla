@@ -1,0 +1,13 @@
+# The M16 nut with the bolt in the left hand: the left arm gives way too. The bolt cannot slip in
+# the left pads here, the simulation does not have that.
+include = "nut.toml"
+holder = "left"
+
+# Both arms with the bolt's end in the nut's mouth and the right wrist in the middle of its turn.
+[pose]
+moving = [-0.31998, 0.61451, -0.37806, -2.17218, 0.00064, 0.00126, 0.0]
+other = [1.09695, 0.65146, 0.81037, -1.04446, 0.9892, 0.5109, 1.42569]
+
+[simulate]
+seconds = 12.0
+spread = 0.08    # rad; the left arm has little room

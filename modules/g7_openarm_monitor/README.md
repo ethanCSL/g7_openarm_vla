@@ -41,6 +41,22 @@ uv run scripts/task_monitor.py demo knocked --open        # 用真正的伺服�
 | 三台相機 | 控制電腦 | 沒有 | 頁面 |
 | `task_monitor.py` | 控制電腦 | 一個終端機 | **唯一要開的終端機** |
 
+## 到場先檢查
+
+`scripts/lab_check.py` 只看不動：檢查設定、網路、相機、磁碟與校正，不對的地方會寫要怎麼修。
+要改的檔案只有一個例外，`bodies --add` 會把缺少的剛體寫進 OptiTrack 驅動的參數檔，並留一份 `.yaml.before`。
+
+```bash
+uv run scripts/lab_check.py thor            # 在 Thor 上，什麼都還沒開
+uv run scripts/lab_check.py                 # 在控制電腦上，什麼都還沒開
+uv run scripts/lab_check.py bodies --add    # 驅動沒有列出需要的剛體時
+uv run scripts/lab_check.py live            # Thor、OptiTrack 驅動、Quest 都開了以後
+```
+
+零件不是 `bolt` 與 `nut` 時，後面加 `--parts hole peg` 這樣的名稱，不動的那一件在前。
+`version` 與 `config.toml` 後面的代碼，兩台電腦要一樣。
+`live` 會數每個訊號的頻率，也會比較 OptiTrack 與關節角算出的手，相差超過 5 mm 代表標記被碰過或零點變了。
+
 ## 收資料
 
 第一次使用前，先檢查 [`console.toml`](../../console.toml) 的 OptiTrack 驅動路徑，
@@ -78,7 +94,11 @@ G7_DDS_INTERFACE=$NIC uv run scripts/task_monitor.py console --open
 3. 在剛體表確認這次要用的剛體都是綠燈。用不到的取消「必要」，它看不到時就不會警告，也不會擋住錄製。
    每個任務各自記住自己的勾選，換任務時自動切換，新任務先沿用上一個任務的。
    不論有沒有勾，每個剛體都會錄下來。然後按「開始收資料」。
-4. 錄完會自動存檔並檢查。重設場景的倒數結束後，自動錄下一次。
+4. **每一筆開始前**，兩手先帶著零件分開 15 cm 以上，按「回初始姿勢」，等手臂狀態從 `POSE` 變成 `HOLD`，
+   再按「開始跟隨」。手肘會在操作中慢慢飄走，不回去的話，做到一半手腕會碰到極限；
+   零件靠在一起就按，兩手會在路上互相卡住。用 Quest 時，手把的扳機要先扣到想要的開合程度，
+   手會從現在的位置開始跟，不會跳到手把的位置。
+5. 錄完會自動存檔並檢查。重設場景的倒數結束後，自動錄下一次。
 
 想讓檔案能估計 OptiTrack 的延遲，開頭快速來回轉兩手手腕 3 秒。沒有轉也能錄，只是檢查結果不會列出延遲。
 
@@ -231,4 +251,5 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 
 - 接上真的手臂、OptiTrack、D435i 與 ZED 2 各確認一次，包括從頁面啟動 Thor 上的程式。
 - 用第一批實機錄檔重新確認示警門檻，尤其是 `off_mm`：之前量到的雙手誤差約 $2\ \mathrm{cm}$ ，離預設值不遠。
-- 把 `.npz` 與影片轉成 LeRobot 資料集。需要的時間戳都已經存下來。
+
+把 `.npz` 與影片轉成 LeRobot 資料集：見 [`g7_openarm_policy`](../g7_openarm_policy/README.md)。

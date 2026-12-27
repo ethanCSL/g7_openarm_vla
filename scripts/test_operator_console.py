@@ -4,11 +4,11 @@ import pytest
 from operator_console import Console
 
 
-@pytest.mark.parametrize("source", ["vr", "hommi"])
+@pytest.mark.parametrize("source", ["vr", "hommi", "policy"])
 def test_source_handoff_and_restart(tmp_path, monkeypatch, source):
     monkeypatch.chdir(tmp_path)
     console = Console(sim=True, remote=False, replay=None)
-    console.sources = ("mujoco", "vr", "hommi")
+    console.sources = ("mujoco", "vr", "hommi", "policy")
     events = []
     workers = []
 
@@ -58,3 +58,70 @@ def test_keyboard_drive_holds_the_hands(tmp_path, monkeypatch, source, tracks):
     console.ready.set()
     console.execute("wbc start")
     assert workers[-1]["track_target"] is tracks
+
+
+def test_residual_correction_sits_between_source_and_wbc(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    console = Console(sim=True, remote=False, replay=None)
+    workers = {}
+
+    def spawn(name, module, **kwargs):
+        worker = Mock()
+        worker.is_alive.return_value = True
+        workers[name] = kwargs
+        return worker
+
+    monkeypatch.setattr(console, "spawn", spawn)
+    monkeypatch.setattr(console, "request", lambda *_: ("HOLD", "", None, "", True))
+    console.select("mujoco")
+    console.mujoco_ready.set()
+    console.execute("residual Setup.toml Axis.json")
+    assert "No such file" in capsys.readouterr().out
+    for name in ("Setup.toml", "Axis.json", "Net.pt"):
+        (tmp_path / name).write_text("")
+    console.execute("residual Setup.toml Axis.json")
+    assert workers["residual"]["policy_topic"] == console.prefix + "/mujoco"
+    assert workers["residual"]["target_topic"] == console.prefix + "/residual"
+    assert workers["residual"]["net"] is None
+    console.execute("residual live 0.5")  # not without a network
+    assert console.residual_mode.value == 0
+    console.execute("residual Setup.toml Axis.json Net.pt")
+    console.execute("wbc start")
+    assert console.wbc is None  # it is still loading
+    workers["residual"]["ready"].set()
+    console.execute("residual live 0.5")
+    assert (console.residual_mode.value, console.residual_scale.value) == (2, 0.5)
+    console.execute("residual live 3")
+    assert console.residual_scale.value == 0.5
+    console.execute("wbc start")
+    assert workers["wbc"]["target_topic"] == console.prefix + "/residual"
+    console.execute("residual success")  # ends the run, and its log says how it went
+    assert console.wbc is None and console.residual_outcome.value == 1
+    console.residual_outcome.value = 0
+    console.execute("residual failure")  # there is no run that could have failed
+    assert console.residual_outcome.value == 0
+    console.execute("wbc start")
+    console.execute("residual shadow")  # any change puts the arms on hold first
+    assert console.wbc is None
+    console.execute("residual off")
+    console.execute("wbc start")
+    assert workers["wbc"]["target_topic"] == console.prefix + "/mujoco"
+
+
+def test_a_dead_residual_correction_stops_the_arms(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    console = Console(sim=True, remote=False, replay=None)
+    (tmp_path / "a").write_text("")
+    monkeypatch.setattr(console, "spawn", lambda *_, **__: Mock())
+    monkeypatch.setattr(console, "check_core", lambda: None)
+    asked = []
+    monkeypatch.setattr(
+        console, "request", lambda what, *_: asked.append(what) or ("HOLD", "", None, "", True)
+    )
+    console.select("mujoco")
+    console.execute("residual a a")
+    console.residual.is_alive.return_value = False
+    asked.clear()
+    console.check_workers()
+    assert "hold" in asked
+    assert console.residual is None and not console.residual_files

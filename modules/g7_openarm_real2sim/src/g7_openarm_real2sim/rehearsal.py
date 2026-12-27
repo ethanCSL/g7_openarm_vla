@@ -243,6 +243,23 @@ def _along(T: np.ndarray) -> np.ndarray:
     return poses.from_mating([T[2, 3] * 1e3, 0, 0, 0, 0, 0])
 
 
+def thread_start(task: Task) -> dict[str, float]:
+    """Where the starts of the simulated thread meet, as ``synthetic.World`` wants it: the angle
+    (rad), how deep (mm) the thread leads the nut there, and how far it climbs before."""
+    c, shape = task.coupling, task.mujoco
+    turn = shape.get("meets", (shape["touch"] - c.phase) / c.lead * 360.0)
+    touch = c.on_helix(turn, shape["touch"])
+    return {"phase": float(np.radians(turn)), "touch": touch, "climb": shape["climb"]}
+
+
+def first_turn_finds(task: Task) -> tuple[float, float]:
+    """[deg] From .. to: with the fixed part turned by so much, the first turn of the hand in
+    ``session`` begins 30 to 100 deg before the starts of a thread meet."""
+    turn = np.degrees(thread_start(task)["phase"]) if task.coupling.kind == "helix" else 15.0
+    turn = (turn + 180.0) % 360.0 - 180.0
+    return -55.0 - turn, 15.0 - turn
+
+
 def recordings(
     played: Played,
     names: Sequence[str],
@@ -269,10 +286,7 @@ def recordings(
         joint_zero=np.radians(rng.normal(0.0, joint_zero_deg, 14)),
     )
     if helix := task.coupling.kind == "helix":
-        # Where the nut model rests on the thread start, measured in the simulation of m16_thread.
-        touch, climb = 2.085, 0.67
-        phase = (touch - task.coupling.phase) / (task.coupling.lead / (2 * np.pi))
-        world = replace(world, phase=phase, touch=touch, climb=climb)
+        world = replace(world, **thread_start(task))
     noise = syn.Noise()
     if noise_scale != 1.0:
         noise = syn.Noise(*[getattr(noise, f.name) * noise_scale for f in fields(noise)])

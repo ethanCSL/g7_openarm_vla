@@ -34,6 +34,7 @@ class JsonUdpReceiver:
         self._buf_size = buf_size
         self._lock = threading.Lock()
         self._latest: VRUDPResponse | None = None
+        self._latest_at = -float("inf")
         self._recv_ts: collections.deque[int] = collections.deque(maxlen=512)
         self._running = True
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -42,6 +43,11 @@ class JsonUdpReceiver:
     def latest(self) -> VRUDPResponse | None:
         with self._lock:
             return self._latest
+
+    def age(self) -> float:
+        """Seconds since the newest message arrived."""
+        with self._lock:
+            return time.monotonic() - self._latest_at
 
     def drain_recv_timestamps(self) -> list[int]:
         """Return and clear the arrival timestamps (ns) collected since last call."""
@@ -94,6 +100,7 @@ class JsonUdpReceiver:
                                 self._recv_ts.extend(arrivals)
                                 if last_message is not None:
                                     self._latest = last_message
+                                    self._latest_at = time.monotonic()
                         except TimeoutError:
                             continue
                         except OSError:

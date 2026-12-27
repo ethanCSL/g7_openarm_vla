@@ -1,6 +1,6 @@
 """Records the raw streams of one trial from DDS (recording.py has the format).
 
-    robot domain       rt/lowstate and rt/lowcmd, stamped when they arrive
+    robot domain       rt/lowstate, rt/lowcmd and the topics of OPTIONAL, stamped when they arrive
     OptiTrack domain   one PoseStamped per rigid body, with the driver's own stamp
 
 This only listens: it never publishes, so it cannot move the robot. Every message
@@ -11,6 +11,13 @@ the format's streams a recording holds under ``extra_``:
     state_imu                  base orientation from the IMU, w x y z
     cmd_tick                   the cycle a command was computed from
     mocap_<body>_arrival       when each frame arrived here, on this computer's clock
+    target_t, target_left, target_right, target_grip, target_look_at
+                               the hand poses the WBC followed (x y z qw qx qy qz in the odom
+                               frame), the openness of the grippers and the head's look-at point
+    policy_*                   the same as a policy asked for it, before any correction
+    odom_t, odom_pose, odom_twist   the base in the odom frame, and its velocity
+
+The last three are there only while something sends them; no recording needs them.
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -39,12 +47,15 @@ from .smoothing import runs
 if TYPE_CHECKING:
     from g7_openarm_optitrack.config import OptiTrackConfig
 
-MOCAP_HZ, ROBOT_HZ = 120.0, 100.0  # what the streams should run at
+ROBOT_HZ = 100.0  # what the arms' streams should run at
+# Motive runs at up to 120 Hz, and in the lab 90 frames per second arrive of every rigid body.
+MOCAP_LEAST_HZ = 60.0
 STALE_S = 0.5  # a stream this long silent is not there
 LOST_REPEATS = 12  # frames (0.1 s) with the same pose: not a short dropout any more
 RATE_WINDOW_S = 1.0
 MAX_LATENCY_S = 0.08  # a stamp this far or less behind the arrival is on this clock
 MAX_STAMP_SPREAD_S = 0.05  # stamps that wander more than this against the arrival are no clock
+OPTIONAL = ("target", "policy", "odom")  # streams that may be missing
 
 
 @dataclass
@@ -74,7 +85,7 @@ class TrialStreams:
         hands: bool = True,
         bodies: Mapping[str, str] | None = None,
     ) -> None:
-        """``robot``: also rt/lowstate and rt/lowcmd. ``hands``: also base and grippers.
+        """``robot``: also the robot's topics. ``hands``: also base and grippers.
         ``bodies``: these instead, as name in the recording -> rigid body in Motive."""
         from cyclonedds.core import Listener
         from cyclonedds.domain import Domain, DomainParticipant
@@ -85,6 +96,7 @@ class TrialStreams:
         from unitree_sdk2py.idl.geometry_msgs.msg.dds_ import PoseStamped_
 
         from g7_openarm_config.config import Topics
+        from g7_openarm_idl import Odom, Target
         from g7_openarm_optitrack.stream import _domain_xml
         from g7_openarm_utils import ChannelFactoryInitialize, build_sub
         from g7_openarm_utils.layout.control_layout import ARM_JOINT, Joint, low_idx
@@ -102,11 +114,14 @@ class TrialStreams:
         self._grip = [low_idx(Joint.L8), low_idx(Joint.R8)]
         self._subs = []
         if robot:
-            self._streams |= {"state": _Stream(), "cmd": _Stream()}
+            self._streams |= {name: _Stream() for name in ("state", "cmd", *OPTIONAL)}
             ChannelFactoryInitialize(opti.dds.domain_id, opti.dds.interface)
             self._subs = [
                 build_sub(Topics.lowstate, HGLowState_, self._on_state),
                 build_sub(Topics.lowcmd, HGLowCmd_, self._on_cmd),
+                build_sub(Topics.wbctarget, Target, partial(self._on_target, "target")),
+                build_sub(Topics.policytarget, Target, partial(self._on_target, "policy")),
+                build_sub(Topics.odom, Odom, self._on_odom),
             ]
 
         self._domain = None
@@ -192,6 +207,18 @@ class TrialStreams:
             ),
         )
 
+    def _on_target(self, name: str, msg: Any) -> None:
+        now = time.time()
+        look = msg.look_at_point
+        hands = (*_pose(msg.left_target), *_pose(msg.right_target))
+        grips = (msg.left_gripper, msg.right_gripper)
+        self._keep(name, now, (*hands, *grips, look.x, look.y, look.z))
+
+    def _on_odom(self, msg: Any) -> None:
+        now = time.time()
+        p, o, v, w = msg.position, msg.quaternion, msg.velocity, msg.angular_velocity
+        self._keep("odom", now, (p.x, p.y, p.z, o.w, o.x, o.y, o.z, v.x, v.y, v.z, w.x, w.y, w.z))
+
     def _pose_handler(self, body: str, kind: Any) -> Callable[[Any], None]:
         name = f"mocap_{body}"
         stream = self._streams[name]
@@ -201,8 +228,7 @@ class TrialStreams:
             for msg in reader.take(N=256):
                 if not isinstance(msg, kind):
                     continue
-                p, o = msg.pose.position, msg.pose.orientation
-                pose = (p.x, p.y, p.z, o.w, o.x, o.y, o.z)
+                pose = _pose(msg.pose)
                 stream.repeats = stream.repeats + 1 if pose == stream.last else 0
                 stream.last = pose
                 stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -217,6 +243,8 @@ class TrialStreams:
         now, out = time.time(), {}
         for name, stream in self._streams.items():
             problem = ""
+            if name in OPTIONAL and not stream.alive(now):
+                continue
             if not stream.alive(now):
                 problem = "nothing arrives"
             elif name.startswith("mocap_") and (
@@ -263,6 +291,11 @@ class TrialStreams:
         for sub in self._subs:
             sub.Close()
         self._readers.clear()
+
+
+def _pose(msg: Any) -> tuple[float, ...]:
+    p, o = msg.position, msg.orientation
+    return p.x, p.y, p.z, o.w, o.x, o.y, o.z
 
 
 # --------------------------------------------------------- rows to a recording
@@ -325,6 +358,13 @@ def assemble(rows: dict[str, list[tuple]], meta: dict[str, Any]) -> RawRecording
         c = _columns(rows["cmd"], {"t": 1} | CMD_FIELDS | {"tick": 1})
         cmd = RobotStream(c["t"][:, 0], {k: c[k] for k in CMD_FIELDS})
         extra["cmd_tick"] = c["tick"][:, 0].astype(np.int64)
+    hands = {"left": 7, "right": 7, "grip": 2, "look_at": 3}
+    kinds = {"target": hands, "policy": hands, "odom": {"pose": 7, "twist": 6}}
+    for name, widths in kinds.items():
+        if len(rows.get(name, [])) > 2:
+            c = _columns(rows[name], {"t": 1} | widths)
+            extra[f"{name}_t"] = c.pop("t")[:, 0]
+            extra |= {f"{name}_{key}": value for key, value in c.items()}
     return RawRecording(meta, mocap, state, cmd, extra=extra)
 
 
@@ -353,7 +393,7 @@ def inspect(
             out.append(f"{body}: no frames")
             continue
         rate = (len(track.t) - 1) / (track.t[-1] - track.t[0])
-        if rate < 0.8 * MOCAP_HZ:
+        if rate < MOCAP_LEAST_HZ:
             out.append(f"{body}: only {rate:.0f} frames per second")
         ok = valid_frames(track, cfg.clean)
         if np.mean(ok) < 0.95:

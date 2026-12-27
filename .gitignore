@@ -235,3 +235,6 @@ modules/g7_openarm_hommi/model/ffs/
 
 # Runtime logs
 logs/
+
+# Datasets of scripts/policy.py
+datasets/

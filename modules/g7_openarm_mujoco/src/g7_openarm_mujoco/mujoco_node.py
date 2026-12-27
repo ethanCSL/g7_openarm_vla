@@ -177,7 +177,7 @@ class MujocoNode:
         if display_source is not None:
             if operator_prefix is None:
                 operator_prefix = target_topic.rsplit("/", 1)[0]
-            for source in ("vr", "hommi", "keyboard"):
+            for source in ("vr", "hommi", "policy", "keyboard"):
                 topic = Topics.operator_target(operator_prefix, source)
                 self.display_subs.append(build_sub(
                     topic, Target, lambda msg, name=source.encode("ascii"): self.external_targets.update({name: msg})

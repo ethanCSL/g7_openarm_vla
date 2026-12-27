@@ -1,3 +1,4 @@
+import argparse
 from dataclasses import replace
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import numpy as np
 import pytest
 import toy
 
-from g7_openarm_real2sim import poses
+from g7_openarm_real2sim import cli, poses
 from g7_openarm_real2sim import task as task_file
 from g7_openarm_real2sim.cmaes import CMAES
 from g7_openarm_real2sim.identify import Problem, search
@@ -165,6 +166,47 @@ def test_mark_offset_moves_the_part_in_the_hand_only(tmp_path: Path) -> None:
     np.testing.assert_allclose(d[:, [0, 5]], c[:, [0, 5]], atol=0.02)
 
 
+def test_check_tells_that_nobody_measured_the_mark_offset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    what = toy.task(fields=toy.FIELDS)
+    toy.record(toy.Toy(what), tmp_path / "a.npz", TRUTH, 0, noise=0.0)
+    args = argparse.Namespace(task="nut.toml", trials=[str(tmp_path / "a.npz")])
+    for offset, told in ((0.0, True), (0.018, False)):
+        nut = replace(what.parts["nut"], mark_offset=offset)
+        task = replace(what, parts=what.parts | {"nut": nut})
+        monkeypatch.setattr(cli, "load", lambda _, task=task: task)
+        cli.cmd_check(args)
+        assert ("without a measured mark_offset" in capsys.readouterr().out) == told
+
+
+def test_every_folder_has_its_own_thread_starts(tmp_path: Path) -> None:
+    what = toy.task(fields=toy.FIELDS)
+    field = {**{k: k for k in ("moving_pose", "moving_in_right")}, **toy.FIELDS}
+    turns = {"a": 0.0, "b": 100.0}
+    for name, turn in turns.items():
+        (tmp_path / name).mkdir()
+        file = tmp_path / name / f"{name}.npz"
+        toy.record(toy.Toy(what), file, TRUTH, 0, noise=0.0)
+        with np.load(file) as f:
+            data = dict(f)
+        for key in (field["moving_pose"], field["moving_in_right"]):
+            ok = np.all(np.isfinite(data[key]), axis=1)
+            T = poses.from_pose(data[key][ok]) @ poses.about_z(np.radians(turn))
+            data[key][ok] = poses.to_pose(T)
+        np.savez(file, **data)
+    files = [tmp_path / "a" / "a.npz", tmp_path / "b" / "b.npz"]
+    alone = [load_trials([f], what)[0].phase for f in files]
+    assert [t.phase for t in load_trials(files, what)] == alone
+    assert alone[0] is not None and alone[1] is not None
+    off = alone[1] - alone[0] + what.coupling.lead * turns["b"] / 360.0
+    pitch = what.coupling.pitch
+    assert abs((off + pitch / 2) % pitch - pitch / 2) < 0.01
+    files[1] = files[1].rename(tmp_path / "a" / "b.npz")
+    with pytest.warns(UserWarning, match="another calibration"):
+        load_trials(files, what)
+
+
 def test_task_files_load() -> None:
     folder = toy.REPO / "real2sim"
     names = [p for p in folder.glob("*.toml") if p.stem != "robot"]
@@ -200,3 +242,11 @@ def test_included_task_replaces_only_the_parameters_it_names() -> None:
     assert len(new["wrist_friction"].joints) == 2 * len(old["wrist_friction"].joints)
     assert left.robot == nut.robot  # through two includes
     assert left.coupling == nut.coupling
+
+
+def test_a_task_can_change_one_number_of_an_included_part(tmp_path: Path) -> None:
+    shared = toy.REPO / "real2sim/m16_nut.toml"
+    mine = tmp_path / "mine.toml"
+    mine.write_text(f'include = "{shared.as_posix()}"\n[parts.nut]\nmark_offset = -0.018\n')
+    old, new = task_file.load(shared), task_file.load(mine)
+    assert new.parts == {**old.parts, "nut": replace(old.parts["nut"], mark_offset=-0.018)}

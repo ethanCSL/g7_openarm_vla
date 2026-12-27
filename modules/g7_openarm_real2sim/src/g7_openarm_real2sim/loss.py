@@ -95,6 +95,20 @@ def whiten(d: np.ndarray, group: Residual, apart: bool = False) -> np.ndarray:
     return np.concatenate([white, level[None]])
 
 
+def surprises(d: np.ndarray, group: Residual, apart: bool = False) -> np.ndarray:
+    """(T, C) the same chi^2, told sample by sample: how far each difference is from what the
+    ones before it let expect, in standard deviations. Their squares sum up to the chi^2 of every
+    channel, and none of them depends on what comes later, which is what a reward has to be."""
+    if apart:
+        d = d / group.apart
+    ok = np.isfinite(d)
+    x = np.where(ok, d, 0.0)
+    before = np.cumsum(ok, axis=0) - ok
+    known = before / group.noise**2 + 1.0 / max(group.bias, 1e-9) ** 2
+    expected = (np.cumsum(x, axis=0) - x) / group.noise**2 / known
+    return np.where(ok, (x - expected) / np.sqrt(group.noise**2 + 1.0 / known), 0.0)
+
+
 def soften(x: np.ndarray) -> np.ndarray:
     """x for a small mean chi^2, growing like its logarithm for a large one: a window in which
     the nut catches the thread in one of the two and not in the other says little by how much."""

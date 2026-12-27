@@ -79,6 +79,7 @@ class Lab:
         self.now, self.told, self.filmed = 0.0, [], []
         self.recorder = {"state": "ready", "trial": None, "refused": None, "last": None}
         self.missing, self.checks, self.cameras = {}, [], {"last": None}
+        self.gap, self.unplugged, self.arms = 0.0, {}, None
         self.raw, self.videos = folder / "raw", folder / "video"
         self.raw.mkdir()
         self.trials = Trials(folder / "console", self.raw, self.videos)
@@ -107,8 +108,12 @@ class Lab:
             (self.raw / f"{self.name}.npz").write_text("data")
             (self.videos / self.name).mkdir(parents=True)
             (self.videos / self.name / "head.mp4").write_text("film")
-            film = {"frames": 9, "dropped": 0, "start": 5.0, "error": ""}
-            self.cameras["last"] = {"trial": self.name, "videos": {"head": film}}
+            film = {"frames": 9, "dropped": 0, "start": 5.0, "error": "", "gap": self.gap}
+            self.cameras["last"] = {
+                "trial": self.name,
+                "videos": {"head": film},
+                "missing": self.unplugged,
+            }
             last = {"file": f"{self.name}.npz", "trial": self.name, "seconds": 8.0}
             self.recorder |= {"state": "ready", "last": last | {"checks": self.checks}}
 
@@ -116,7 +121,7 @@ class Lab:
         for _ in range(round(seconds / 0.2)):
             self.now = round(self.now + 0.2, 3)
             snap = {"t": self.now, "recorder": self.recorder}
-            self.session.step(snap, lambda: {"kind": "live"}, self.cameras)
+            self.session.step(snap, lambda: {"kind": "live"}, self.cameras, self.arms)
         return self.session.phase
 
     def files(self):
@@ -235,6 +240,64 @@ def test_bad_checks_and_lost_frames_are_told(lab):
     assert one.trials.list[0]["notes"] == ["OptiTrack delay +9 ms"]
 
 
+def test_a_camera_that_was_gone_is_told(lab):
+    one = lab(trials=1)
+    one.gap, one.unplugged = 3.1, {"left_wrist": "No device connected"}
+    one.session.begin(one.settings)
+    one.wait(1.0)
+    one.session.next()
+    one.wait(0.2)
+    assert one.trials.list[0]["problems"] == [
+        "head camera: no picture for 3.1 s",
+        "left_wrist camera: not recorded, No device connected",
+    ]
+
+
+def following(ready="ready", mode="TRACKING", stop="none"):
+    return {"mode": mode, "source": "vr", "ready": ready, "stop": stop}
+
+
+@pytest.mark.parametrize(
+    ("happens", "told"),
+    [
+        (following(), []),
+        (following(ready="waiting"), ["vr sent nothing at 2 s"]),
+        (
+            following(mode="HOLD", stop="target timeout"),
+            ["the arms stopped following at 2 s (target timeout)"],
+        ),
+    ],
+)
+def test_arms_that_stop_following_are_told(lab, happens, told):
+    one = lab(trials=1)
+    one.arms = following()
+    one.session.begin(one.settings)
+    one.wait(2.2)
+    one.arms = happens
+    one.wait(1.0)
+    one.arms = following()
+    one.session.next()
+    one.wait(0.2)
+    assert one.trials.list[0]["problems"] == told
+
+
+@pytest.mark.parametrize(
+    ("arms", "told"),
+    [
+        (following(mode="POSE", stop="operator hold"), ["the arms never followed (POSE)"]),
+        (None, []),  # started in a terminal: nothing is known of them
+    ],
+)
+def test_arms_that_never_followed_are_told(lab, arms, told):
+    one = lab(trials=1)
+    one.arms = arms
+    one.session.begin(one.settings)
+    one.wait(3.0)
+    one.session.next()
+    one.wait(0.2)
+    assert one.trials.list[0]["problems"] == told
+
+
 @pytest.mark.parametrize(
     "wrong", [{"trials": 0}, {"trial_s": "60"}, {"task": "x" * 501}, {"note": 3}]
 )
@@ -289,6 +352,30 @@ def test_ssh_start_survives_the_connection(tmp_path, asked):
     assert command[0] == "ssh" and "BatchMode=yes" in command and command[-2] == "thor"
     assert "nohup setsid" in command[-1]
     assert subprocess.run(["bash", "-n", "-c", command[-1]], check=False).returncode == 0
+
+
+def test_a_robot_program_that_does_not_end_is_told(tmp_path, asked, monkeypatch):
+    ssh = tmp_path / "ssh"  # runs its last argument here
+    ssh.write_text('#!/bin/bash\nexec bash -c "${@: -1}"\n')
+    ssh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    robot = replace(asked.robot, ssh="thor", directory=str(tmp_path))
+    all_ = programs.Programs(replace(asked, robot=robot), 98, "lo", tmp_path)
+    (tmp_path / "logs/console").mkdir(parents=True)
+    assert not all_._remote_alive()
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "real_robot.py"])
+    (tmp_path / "logs/console/robot.pid").write_text(str(left.pid))
+    try:
+        assert wait(all_._remote_alive)
+        all_._children["robot"] = programs.Child(["true"], tmp_path / "log", None, None)
+        monkeypatch.setattr(programs.Child, "code", None)
+        monkeypatch.setattr(all_, "_remote_stop", lambda: None)
+        with pytest.raises(programs.ProgramError, match="還沒結束"):
+            all_.stop("robot")
+    finally:
+        left.kill()
+        left.wait()
+    assert not all_._remote_alive()
 
 
 def test_the_arms_console_is_asked_shown_and_stopped(started):
@@ -370,10 +457,12 @@ def test_every_camera_is_filmed_and_a_missing_one_does_not_stop_the_others(tmp_p
         assert not (tmp_path / "show" / "right_wrist.jpg").exists()
         videos = status["last"]["videos"]
         assert set(videos) == {"head", "left_wrist"}
+        assert status["last"]["missing"] == {"right_wrist": "No device connected"}
         import cv2
 
         for name, video in videos.items():
             assert not video["error"] and not video["dropped"] and 20 <= video["frames"] <= 40
+            assert video["gap"] < 0.5
             rows = (tmp_path / "video" / "trial-1" / f"{name}.csv").read_text().splitlines()[1:]
             film = cv2.VideoCapture(str(tmp_path / "video" / "trial-1" / f"{name}.mp4"))
             assert len(rows) == video["frames"] == film.get(cv2.CAP_PROP_FRAME_COUNT)
@@ -381,6 +470,35 @@ def test_every_camera_is_filmed_and_a_missing_one_does_not_stop_the_others(tmp_p
     finally:
         all_.close()
     assert cameras.read_status(tmp_path / "show") is None
+
+
+class Loose:
+    """Its cable is out for a moment after a few pictures."""
+
+    def __init__(self, out_until):
+        self.fake, self.left, self.out_until = cameras.Fake("head", (320, 240), 30), 5, out_until
+
+    def read(self):
+        if not self.left:
+            raise RuntimeError("Frame didn't arrive within 1000")
+        self.left -= 1
+        return self.fake.read()
+
+    def close(self):
+        pass
+
+
+def test_a_hole_in_a_video_is_noticed(tmp_path, monkeypatch):
+    monkeypatch.setattr(cameras, "RETRY_S", 0.8)
+    station = cameras.Station("head", "fake", lambda: Loose(0), 30)
+    try:
+        wait(lambda: station.status()["state"] == "ok", 5)
+        assert station.start(tmp_path) == ""
+        time.sleep(1.2)
+        video = station.finish()
+        assert 0.6 < video["gap"] < 1.2 and not video["error"]
+    finally:
+        station.close()
 
 
 # ----------------------------------------------------------------------- feed

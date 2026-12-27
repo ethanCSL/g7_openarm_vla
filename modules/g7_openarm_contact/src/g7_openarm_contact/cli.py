@@ -1,14 +1,19 @@
-"""OptiTrack recordings of bolt and nut assembly -> contact-model training data.
+"""OptiTrack recordings of parts that are put together -> contact-model training data.
 
     uv run scripts/contact_data.py demo                     everything, on made-up recordings
     uv run scripts/contact_data.py record threaded          nut turned on by hand (then: touch)
     uv run scripts/contact_data.py record                   trials with the robot (or: free)
     uv run scripts/contact_data.py calibrate threaded.npz --touch touch.npz
     uv run scripts/contact_data.py free-motion free-*.npz
+    uv run scripts/contact_data.py weights weight-*.npz     newtons, without a force sensor
     uv run scripts/contact_data.py delay sync.npz
     uv run scripts/contact_data.py process raw/*.npz --delay-ms 12.3
     uv run scripts/contact_data.py dataset
-    uv run scripts/contact_data.py plot logs/contact/processed/<trial>.npz
+    uv run scripts/contact_data.py plot logs/contact/processed/*/<trial>.npz
+
+For a peg or a plug instead of the nut, name its settings first, in every command:
+
+    uv run scripts/contact_data.py --config contact_peg.toml record inserted
 
 `record` listens to the robot and to OptiTrack and never sends anything. The rest
 reads and writes files only: no robot, no DDS, no OptiTrack needed.
@@ -18,12 +23,14 @@ See modules/g7_openarm_contact/README.md.
 from __future__ import annotations
 
 import argparse
+import json
 import select
 import shutil
 import signal
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -33,41 +40,73 @@ from g7_openarm_optitrack.calibration import Calibration
 from g7_openarm_optitrack.dataset import DEFAULT_CALIBRATION
 from g7_openarm_optitrack.kinematics import TcpKinematics
 
-from . import config, recording, synthetic
+from . import calibrations, config, insertion, recording, synthetic, weights
+from .calibrations import FREE_FILE, LOG_DIR
 from .holding import HOLDERS, seen_holder
+from .insertion import InsertionCalibration
 from .pipeline import Calibrations, Processed, process
 from .signals import FreeMotionModel
 from .sync import estimate_delay, resample_command
 from .thread import ThreadCalibration, ThreadCalibrationError, calibrate, paired_poses
 from .windows import build
 
-LOG_DIR = Path("logs") / "contact"
-THREAD_FILE, FREE_FILE = "thread.json", "free_motion.json"
 
+@dataclass(frozen=True)
+class Files:
+    """The calibration files of one recording."""
 
-def _calibrations(args: argparse.Namespace) -> Calibrations:
-    arms = free = None
-    if args.arms.exists():
-        arms = Calibration.load(args.arms)
-    else:
-        print(f"no arm calibration ({args.arms}): no press, wind-up or yield, so no jam labels")
-    if args.free.exists():
-        free = FreeMotionModel.load(args.free)
-    else:
-        print(
-            f"no free-motion model ({args.free}): press and wind-up include joint friction; "
-            "64 input features instead of 78"
+    arms: Path
+    thread: Path
+    free: Path
+
+    @classmethod
+    def of(cls, meta: dict, args: argparse.Namespace) -> Files:
+        """What was named on the command line, else what the recording was made with, else
+        what is in use now."""
+        parts = calibrations.parts_file(args.cfg)
+        return cls(
+            args.arms or calibrations.of(meta, DEFAULT_CALIBRATION.name, DEFAULT_CALIBRATION),
+            args.thread or calibrations.of(meta, parts, LOG_DIR / parts),
+            args.free or calibrations.of(meta, FREE_FILE, LOG_DIR / FREE_FILE),
         )
-    if not args.thread.exists():
-        raise SystemExit(f"{args.thread} is missing: run `calibrate` first")
-    delay = None if args.delay_ms is None else args.delay_ms / 1e3
-    return Calibrations(ThreadCalibration.load(args.thread), arms, free, delay)
+
+    def load(self, delay_ms: float | None) -> Calibrations:
+        if not self.thread.exists():
+            raise SystemExit(f"{self.thread} is missing: run `calibrate` first")
+        kind = json.loads(self.thread.read_text()).get("kind")
+        parts = InsertionCalibration if kind == insertion.KIND else ThreadCalibration
+        return Calibrations(
+            parts.load(self.thread),
+            Calibration.load(self.arms) if self.arms.exists() else None,
+            FreeMotionModel.load(self.free) if self.free.exists() else None,
+            None if delay_ms is None else delay_ms / 1e3,
+        )
+
+    def missing(self) -> list[str]:
+        lines = []
+        if not self.arms.exists():
+            lines.append(
+                f"no arm calibration ({self.arms}): no press, wind-up or yield, so no jam labels"
+            )
+        if not self.free.exists():
+            lines.append(
+                f"no free-motion model ({self.free}): press and wind-up include joint friction; "
+                "64 input features instead of 78"
+            )
+        return lines
+
+    @property
+    def folder(self) -> str:
+        """Of the trials processed with these: where the parts' marks are is the same in all."""
+        used = [path for path in (self.arms, self.thread) if path.exists()]
+        return str(calibrations.identity(used))
 
 
 def _summary(trial: Processed) -> str:
     i = trial.info
+    done = f"{i['depth_mm']:5.1f} mm in" if "depth_mm" in i else f"{i['turns']:5.2f} turns"
     line = (
-        f"{trial.trial:>18}: {i['outcome']:<13} {i['turns']:5.2f} turns, "
+        f"{trial.trial:>18}: {i['outcome']:<14} {done}, "
         f"tracked {i['tracked']:.0%}, delay {i['delay_ms']:+.1f} ms, doubtful {i['doubtful']:.0%}"
     )
     return line + "".join(f"\n{'':>20}WARNING {w}" for w in i["warnings"])
@@ -75,8 +114,14 @@ def _summary(trial: Processed) -> str:
 
 def _process_one(job: tuple[Path, argparse.Namespace]) -> str:
     path, args = job
-    trial = process(recording.load(path), args.cals, args.cfg, TcpKinematics())
-    trial.save(args.out / f"{trial.trial}.npz")
+    rec = recording.load(path, parts=args.cfg.parts)
+    files = Files.of(rec.meta, args)
+    trial = process(rec, files.load(args.delay_ms), args.cfg, TcpKinematics())
+    out = args.out / files.folder
+    for old in args.out.glob(f"*/{trial.trial}.npz"):
+        if old.parent != out:  # processed with another calibration before
+            old.unlink()
+    trial.save(out / f"{trial.trial}.npz")
     if args.plots:
         from .plots import plot_trial
 
@@ -85,23 +130,41 @@ def _process_one(job: tuple[Path, argparse.Namespace]) -> str:
 
 
 def cmd_process(args: argparse.Namespace) -> None:
-    args.cals = _calibrations(args)
+    used: dict[Files, int] = {}
+    for path in args.raw:
+        files = Files.of(recording.load_meta(path), args)
+        used[files] = used.get(files, 0) + 1
+    for files, count in used.items():
+        files.load(args.delay_ms)  # a missing or a wrong one is told before the work starts
+        print(f"{files.folder}: {count} recordings with {files.arms} and {files.thread}")
+        print("".join(f"  {line}\n" for line in files.missing()), end="")
     with ProcessPoolExecutor(args.jobs) as pool:
         for line in pool.map(_process_one, [(path, args) for path in args.raw]):
             print(line)
-    print(f"processed trials: {args.out}")
+    print(f"processed trials, a folder for each calibration: {args.out}")
 
 
 def cmd_calibrate(args: argparse.Namespace) -> None:
-    touch = recording.load(args.touch) if args.touch else None
     cfg = args.cfg
+    touch = recording.load(args.touch, parts=cfg.parts) if args.touch else None
+    out = args.out or LOG_DIR / calibrations.parts_file(cfg)
     try:
-        cal = calibrate(recording.load(args.threaded), cfg.thread, cfg.clean, cfg.sync.hz, touch)
+        cal = calibrated(recording.load(args.threaded, parts=cfg.parts), cfg, touch)
     except ThreadCalibrationError as e:
         raise SystemExit(f"calibration failed: {e}") from e
     print("\n".join(cal.describe()))
-    cal.save(args.out)
-    print(f"thread calibration saved: {args.out}")
+    cal.save(out)
+    print(f"calibration of the parts saved: {out}")
+
+
+def calibrated(
+    rec: recording.RawRecording,
+    cfg: config.ContactConfig,
+    touch: recording.RawRecording | None = None,
+) -> ThreadCalibration | InsertionCalibration:
+    if cfg.insertion is not None:
+        return insertion.calibrate(rec, cfg.insertion, cfg.clean, cfg.sync.hz, touch)
+    return calibrate(rec, cfg.thread, cfg.clean, cfg.sync.hz, touch)
 
 
 def cmd_delay(args: argparse.Namespace) -> None:
@@ -151,8 +214,13 @@ HOW = {
     "1 s; then turn the nut on by hand, two turns or more",
     "touch": "hold the nut on the bolt's end and turn it backwards by hand, two turns or more, "
     "never catching",
+    "weight": "arms still in the pose of the task, a known weight on one gripper: 5 s; first "
+    "and last with nothing on it (--set arm=right --set kg=0)",
+    "inserted": "start with the part all the way in, still for 1 s; then pull it almost out and "
+    "push it in again by hand, three times; turn a round one to and fro as well",
 }
-WITH_ROBOT = ("trial", "free")
+HOW_TOUCH = "hold the part's leading face flat on the face beside the hole and slide it about"
+WITH_ROBOT = ("trial", "free", "weight")
 HELD = {
     "left": "the left gripper (a fixture: --bolt fixture)",
     "fixture": "a fixture (the left gripper: --bolt left)",
@@ -179,6 +247,12 @@ def check_recording(rec: recording.RawRecording, kind: str, cfg: config.ContactC
     """What a recording tells right away, problems first."""
     from .recorder import inspect
 
+    if kind == "weight":
+        try:
+            hung = weights.read(rec)
+        except weights.WeightsError as e:
+            return [f"WARNING {e}"]
+        return [f"{hung.arm} arm still, {hung.kg:g} kg"]
     robot = kind in WITH_ROBOT
     lines = [f"WARNING {text}" for text in inspect(rec, cfg, robot, robot)]
     if robot:
@@ -188,9 +262,9 @@ def check_recording(rec: recording.RawRecording, kind: str, cfg: config.ContactC
         else:
             lines.append(delay.describe())
         lines += bolt_report(rec, cfg)
-    elif kind == "threaded" and {"bolt", "nut"} <= set(rec.mocap):
+    elif kind in ("threaded", "inserted") and {"bolt", "nut"} <= set(rec.mocap):
         try:
-            lines += calibrate(rec, cfg.thread, cfg.clean, cfg.sync.hz).describe()[:2]
+            lines += calibrated(rec, cfg).describe()[:2]
         except ThreadCalibrationError as e:
             lines.append(f"WARNING no calibration from this: {e}")
     return lines
@@ -230,10 +304,11 @@ def _keep(streams, args: argparse.Namespace) -> Path | None:
         "seconds": round(seconds, 2),
         "bodies": streams.bodies,
         "bolt_held_by": args.bolt,
+        "calibration": calibrations.keep(),
         "thread": {"major": args.cfg.thread.major, "pitch": args.cfg.thread.pitch},
     }
     rec = streams.stop(meta)
-    if not {"bolt", "nut"} <= set(rec.mocap):
+    if args.kind != "weight" and not {"bolt", "nut"} <= set(rec.mocap):
         print("\nnot saved: no frames of the bolt or the nut")
         return None
     path = args.out / f"{rec.trial}.npz"
@@ -288,13 +363,19 @@ def cmd_record(args: argparse.Namespace) -> None:
     from .recorder import TrialStreams
 
     robot = args.kind in WITH_ROBOT
+    if args.kind == ("threaded" if args.cfg.insertion else "inserted"):
+        other = "inserted" if args.cfg.insertion else "threaded"
+        raise SystemExit(f"these settings are for {args.cfg.record.nut_body}: record {other}")
     # Batch C of the plan is the fixed bolt.
     args.bolt = args.bolt or ("fixture" if args.batch == "C" else args.cfg.record.bolt_held_by)
-    args.out = args.out or LOG_DIR / ("raw" if robot else "calibration")
+    weight = args.kind == "weight"
+    args.out = args.out or LOG_DIR / ("raw" if robot and not weight else "calibration")
     opti = OptiTrackConfig.load().with_overrides(args.opti_domain, args.opti_interface)
-    streams = TrialStreams(opti, args.cfg, robot=robot, hands=robot)
+    only = {} if weight else None
+    streams = TrialStreams(opti, args.cfg, robot=robot, hands=robot, bodies=only)
     print(streams.describe())
-    print(f"{args.kind}: {HOW[args.kind]}")
+    how = HOW_TOUCH if args.kind == "touch" and args.cfg.insertion else HOW[args.kind]
+    print(f"{args.kind}: {how}")
     if args.kind == "trial":
         print(f"the bolt is held by: {HELD[args.bolt]}")
     print("Enter: start and stop   d+Enter: discard the last recording   q+Enter: quit")
@@ -314,8 +395,20 @@ def _condition(text: str) -> tuple[str, str]:
     return key, value
 
 
+def cmd_weights(args: argparse.Namespace) -> None:
+    try:
+        hung = [weights.read(recording.load(path, every_body=True)) for path in args.raw]
+        found = weights.fit(hung, TcpKinematics(), tuple(args.tilt))
+    except weights.WeightsError as e:
+        raise SystemExit(str(e)) from e
+    for one in found:
+        print("\n".join(one.describe()))
+    weights.save(found, args.out)
+    print(f"saved: {args.out}")
+
+
 def cmd_dataset(args: argparse.Namespace) -> None:
-    paths = sorted(args.processed.glob("*.npz"))
+    paths = sorted([*args.processed.glob("*.npz"), *args.processed.glob("*/*.npz")])
     if not paths:
         raise SystemExit(f"no processed trials in {args.processed}")
     _report_dataset(build([Processed.load(p) for p in paths], args.out, args.cfg), args.out)
@@ -367,24 +460,18 @@ def cmd_demo(args: argparse.Namespace) -> None:
     print(f"{len(paths)} synthetic recordings: {raw}\n")
 
     where = out / "calibration"
-    args.threaded, args.touch, args.out = (
-        where / "threaded.npz",
-        where / "touch.npz",
-        where / THREAD_FILE,
-    )
+    parts = where / calibrations.parts_file(cfg)
+    args.threaded, args.touch, args.out = where / "threaded.npz", where / "touch.npz", parts
     cmd_calibrate(args)
     args.raw, args.out = [paths[-1]], where / FREE_FILE
     cmd_free_motion(args)
     print()
-    args.thread, args.free, args.arms = (
-        where / THREAD_FILE,
-        where / FREE_FILE,
-        where / "arms.json",
-    )
+    args.thread, args.free, args.arms = parts, where / FREE_FILE, where / "arms.json"
     args.raw, args.out, args.delay_ms = paths, out / "processed", None
     cmd_process(args)
     print()
-    trials = [Processed.load(out / "processed" / f"{p.stem}.npz") for p in paths]
+    folder = out / "processed" / Files.of({}, args).folder
+    trials = [Processed.load(folder / f"{p.stem}.npz") for p in paths]
     _report_dataset(build(trials, out / "dataset", cfg), out / "dataset")
     score = synthetic.Score.empty()
     for path, trial in zip(paths, trials, strict=True):
@@ -434,10 +521,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--opti-interface", help="override optitrack.interface")
     p.set_defaults(func=cmd_record)
 
-    p = sub.add_parser("calibrate", help="bolt and nut axes, helix and touch depth, turned by hand")
-    p.add_argument("threaded", type=Path, help="starts still and flush, then the nut is turned on")
-    p.add_argument("--touch", type=Path, help="the nut on the bolt's end, turned backwards")
-    p.add_argument("--out", type=Path, default=LOG_DIR / THREAD_FILE)
+    p = sub.add_parser(
+        "calibrate", help="the axes of both parts, from putting them together by hand"
+    )
+    p.add_argument("threaded", type=Path, help="what `record threaded` or `record inserted` saved")
+    p.add_argument("--touch", type=Path, help="what `record touch` saved")
+    p.add_argument(
+        "--out", type=Path, help=f"default: {LOG_DIR}/thread.json, or peg.json for a peg"
+    )
     p.set_defaults(func=cmd_calibrate)
 
     p = sub.add_parser(
@@ -447,6 +538,21 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out", type=Path, default=LOG_DIR / FREE_FILE)
     p.set_defaults(func=cmd_free_motion)
 
+    p = sub.add_parser(
+        "weights", help="how far a hand gives way per newton, from known weights hung on it"
+    )
+    p.add_argument("raw", nargs="+", type=Path, help="what `record weight` saved")
+    p.add_argument(
+        "--tilt",
+        nargs=2,
+        type=float,
+        default=(0.0, 0.0),
+        metavar=("ROLL", "PITCH"),
+        help="deg, the base's, as for joint_sweep.py",
+    )
+    p.add_argument("--out", type=Path, default=LOG_DIR / "calibration" / weights.WEIGHTS_FILE)
+    p.set_defaults(func=cmd_weights)
+
     p = sub.add_parser("delay", help="the OptiTrack delay from recordings with quick wrist motion")
     p.add_argument("raw", nargs="+", type=Path)
     p.set_defaults(func=cmd_delay)
@@ -454,9 +560,10 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("process", help="raw recordings to labelled trials")
     p.add_argument("raw", nargs="+", type=Path)
     p.add_argument("--out", type=Path, default=LOG_DIR / "processed")
-    p.add_argument("--thread", type=Path, default=LOG_DIR / THREAD_FILE)
-    p.add_argument("--free", type=Path, default=LOG_DIR / FREE_FILE)
-    p.add_argument("--arms", type=Path, default=DEFAULT_CALIBRATION, help="default: %(default)s")
+    own = "default: the one the recording was made with, else the one in use"
+    p.add_argument("--thread", type=Path, help=f"calibration of the parts; {own}")
+    p.add_argument("--free", type=Path, help=f"free-motion model; {own}")
+    p.add_argument("--arms", type=Path, help=f"calibration of the arms; {own}")
     p.add_argument(
         "--delay-ms", type=float, help="the session's delay (default: from each recording)"
     )

@@ -5,6 +5,8 @@
     check      which windows of the recordings can be replayed     (nothing)
     replay     errors of the replays with given parameters         (simulator)
     identify   find the parameters, report.md and result.json      (simulator)
+    learn      train a network for the contact force they leave out (simulator, torch)
+    judge      is it worth anything on recordings nobody has seen  (simulator)
 
 With ``--sim isaac`` run it with Isaac Sim's Python; everything else runs in the workspace.
 """
@@ -20,6 +22,7 @@ import sys
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +31,10 @@ import numpy as np
 from .identify import Problem, search
 from .kinematics import ArmKinematics
 from .placement import Placer
+from .poses import mating
 from .task import Task, load
 from .trials import Trial, Window, choose, cut, load_trials
+from .unmodelled import Unmodelled
 
 ASSETS = "~/g7_openarm_isaac"
 
@@ -99,7 +104,10 @@ def _paths(texts: Sequence[str]) -> list[Path]:
     out: list[Path] = []
     for text in texts:
         path = Path(text)
-        out += sorted(path.glob("*.npz")) if path.is_dir() else [path]
+        if path.is_dir():  # contact_data.py process makes a sub-folder for every calibration
+            out += sorted(path.glob("*.npz")) or sorted(path.glob("*/*.npz"))
+        else:
+            out.append(path)
     return out
 
 
@@ -136,10 +144,15 @@ def cmd_rehearse(args: argparse.Namespace) -> None:
     scripts = [motions[i % len(motions)] for i in range(args.trials)]
     programmes = rehearsal.session(kin, task, scripts, args.seed)
     rng = np.random.default_rng([args.seed, 1])
-    spin = rng.uniform(*args.spin, args.trials)
+    spin = rng.uniform(*(args.spin or rehearsal.first_turn_finds(task)), args.trials)
     # Friction is not the same all along a joint, nor from one trial to the next.
     uneven = np.exp(rng.normal(0.0, args.uneven, (args.trials, 14)))
+    beyond = Unmodelled.parse(args.beyond) if args.beyond else None
     with _simulator(args, task, "fixture") as sim:
+        if beyond is not None:
+            if not hasattr(sim, "beyond"):
+                raise SystemExit("--beyond needs --sim mujoco")
+            sim.beyond = beyond
         began = time.monotonic()
         same = {k: np.full(args.trials, v) for k, v in values.items()}
         played = sim.play(programmes, same, rehearsal.hole_in_base(kin, task), spin, uneven)
@@ -148,6 +161,8 @@ def cmd_rehearse(args: argparse.Namespace) -> None:
         names = [f"{name}{i:02d}" for i, name in enumerate(scripts)]
         (out / "truth.json").write_text(json.dumps(values, indent=2) + "\n")
         (out / "names.json").write_text(json.dumps(names) + "\n")
+        if beyond is not None:
+            (out / "beyond.json").write_text(json.dumps(asdict(beyond), indent=2) + "\n")
         print(f"{args.trials} trials in {time.monotonic() - began:.0f} s: {out / 'played.npz'}")
 
 
@@ -167,6 +182,23 @@ def cmd_check(args: argparse.Namespace) -> None:
     task = load(args.task)
     trials = load_trials(_paths(args.trials), task)
     print(_describe(trials, cut(trials, task)))
+    without = [t for t in trials if not t.offset_given]
+    if without:
+        # Before it touches the other part: afterwards it slides in the fingers.
+        deep = [mating(t.in_hand)[t.grasped & t.seen & _clear(t), 0] for t in without]
+        found = np.concatenate(deep)
+        recorded = f"{np.median(found):.1f} mm" if len(found) else "unknown"
+        print(
+            f"{len(without)} without a measured mark_offset: the {task.moving} may sit 10 mm or "
+            f"more too deep in the simulated hand. Recorded depth in the hand: {recorded}. Measure "
+            f"the distance from the TCP to its leading face; [parts.{task.moving}] mark_offset of "
+            f"{args.task} is that distance minus the recorded depth, in metres."
+        )
+
+
+def _clear(trial: Trial) -> np.ndarray:
+    """The samples in which the moving part is still 5 mm and more in front of the other."""
+    return np.nan_to_num(trial.relative[:, 2, 3], nan=1.0) < -5e-3
 
 
 def _error_lines(problem: Problem, points: np.ndarray, names: Sequence[str]) -> str:
@@ -276,6 +308,131 @@ def cmd_identify(args: argparse.Namespace) -> None:
         say(str(result.save(out)))
 
 
+def _split(
+    args: argparse.Namespace, trials: Sequence[Trial], found: dict, chosen_on: Sequence[str] = ()
+) -> dict[str, set[int]]:
+    """Recordings by what they are for. The ones the parameters were found on are for training;
+    of the ones held out then some choose the round (``chosen_on``, once that is done). The rest,
+    and whatever was recorded since, is for the verdict alone."""
+    names = [t.name for t in trials]
+    if missing := set(found["fitted"] + found["held_out"]) - set(names):
+        raise SystemExit(f"{args.found} was made with other recordings: {sorted(missing)}")
+    held = [n for n in names if n in found["held_out"]]
+    if len(set(names) - set(found["fitted"])) <= args.check or len(held) < args.check:
+        raise SystemExit(
+            f"{len(held)} recordings held out of the identification, {args.check} of them to "
+            "choose the round: none left to judge by, see identify --held-out"
+        )
+    order = np.random.default_rng([args.seed, 2]).permutation(len(held))
+    check = set(chosen_on) or {held[i] for i in order[: args.check]}
+    fitted = set(found["fitted"])
+    parts = {"train": fitted, "check": check, "unseen": set(names) - fitted - check}
+    if not parts["unseen"]:
+        raise SystemExit("every recording was used for the training: none left to judge by")
+    return {k: {i for i, n in enumerate(names) if n in v} for k, v in parts.items()}
+
+
+def _found(args: argparse.Namespace) -> tuple[Path, dict]:
+    path = Path(args.found)
+    path = path / "result.json" if path.is_dir() else path
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+def _problems(
+    args: argparse.Namespace, task: Task, sim: Any, found: dict, chosen_on: Sequence[str] = ()
+) -> dict[str, Problem]:
+    trials = load_trials(_paths(args.trials), task)
+    windows, parts = cut(trials, task), _split(args, trials, found, chosen_on)
+    placer = Placer(task, str(_find(args, task.robot.urdf)))
+    out = {}
+    for name, some in parts.items():
+        mine = [w for w in windows if w.trial in some]
+        if name == "check":
+            mine = choose(mine, trials, args.windows, args.seed)
+        out[name] = Problem(task, sim, trials, mine, placer)
+        listed = ", ".join(trials[i].name for i in sorted(some))
+        print(f"{name}: {len(mine)} windows from {listed}", flush=True)
+    return out
+
+
+def cmd_learn(args: argparse.Namespace) -> None:
+    from .learn import Settings, learn
+    from .report import load_values
+    from .residual import Residual
+
+    task, out = load(args.task), Path(args.out)
+    if task.residual is None:
+        raise SystemExit(f"{args.task} has no [residual] section")
+    path, found = _found(args)
+    point = task.space.to_unit(load_values(path))
+    blank = Residual.blank(task.residual, task.coupling.kind, args.seed)
+    blank.about = {"task": task.name, "simulator": args.sim, "parameters": load_values(path)}
+    cfg = Settings(rounds=args.rounds, seed=args.seed)
+    began = time.monotonic()
+
+    def say(text: str) -> None:
+        print(f"[{time.monotonic() - began:5.0f} s] {text}", flush=True)
+
+    held_by = _held_by(load_trials(_paths(args.trials), task))
+    with _simulator(args, task, held_by) as sim:
+        parts = _problems(args, task, sim, found)
+        for what, part in (("trained_on", "train"), ("chosen_on", "check")):
+            used = sorted({w.trial for w in parts[part].windows})
+            blank.about[what] = [parts[part].trials[k].name for k in used]
+        learned = learn(parts["train"], parts["check"], point, blank, cfg, say)
+        out.mkdir(parents=True, exist_ok=True)
+        learned.residual.save(out / "residual.npz")
+        if learned.steady is not blank:
+            learned.steady.save(out / "steady.npz")
+        log = {"costs": learned.costs, "history": learned.history, "settings": asdict(cfg)}
+        (out / "learning.json").write_text(json.dumps(log, indent=2) + "\n")
+        say(str(out / "residual.npz"))
+
+
+def cmd_judge(args: argparse.Namespace) -> None:
+    from .report import load_values
+    from .residual import Residual
+    from .verdict import Variant, judge
+    from .verdict_report import save
+
+    task, out = load(args.task), Path(args.out)
+    path, found = _found(args)
+    space, began = task.space, time.monotonic()
+    residual = Residual.load(args.residual)
+    point = space.to_unit(load_values(path))
+    truth = space.to_unit(load_values(args.truth)) if args.truth else None
+    beyond = None
+    if args.beyond:
+        beyond = Unmodelled(**json.loads(Path(args.beyond).read_text()))
+
+    def say(text: str) -> None:
+        print(f"[{time.monotonic() - began:5.0f} s] {text}", flush=True)
+
+    held_by = _held_by(load_trials(_paths(args.trials), task))
+    with _simulator(args, task, held_by) as sim:
+        parts = _problems(args, task, sim, found, residual.about.get("chosen_on", ()))
+        variants = [
+            Variant("initial", space.initial()),
+            Variant("identified", point),
+            Variant("identified + residual", point, residual),
+        ]
+        if (steady := Path(args.residual).with_name("steady.npz")).is_file():
+            variants.insert(2, Variant("identified + steady brake", point, Residual.load(steady)))
+        if args.refit:
+            some = choose(parts["train"].windows, parts["train"].trials, args.refit, args.seed)
+            train = Problem(task, sim, parts["train"].trials, some, parts["train"].placer)
+            again = search(train, 20, 14, sigma=0.1, seed=args.seed, start=point, report=say)
+            variants.append(Variant("refit", again.best))
+        if truth is not None:
+            variants += [Variant("truth", truth), Variant("truth + residual", truth, residual)]
+        if beyond is not None and truth is not None and hasattr(sim, "beyond"):
+            variants.append(Variant("truth + what is missing", truth, None, beyond))
+        verdict = judge(
+            parts["unseen"], variants, "identified", "identified + residual", beyond, args.seed
+        )
+        say(str(save(verdict, task, residual, out, args.sim)))
+
+
 # ---------------------------------------------------------------- arguments
 
 
@@ -309,10 +466,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--spin",
         type=float,
         nargs=2,
-        default=(-70.0, 0.0),
-        help="deg the fixed part is turned, from .. to; with these the first turn finds the thread",
+        help="deg the fixed part is turned, from .. to; default: the first turn finds the thread",
     )
     p.add_argument("--uneven", type=float, default=0.15, help="scatter of the joint friction")
+    p.add_argument(
+        "--beyond",
+        nargs="+",
+        metavar="EFFECT=VALUE",
+        help="contact effects that no parameter describes: unmodelled.py, only --sim mujoco",
+    )
     p = add("record", cmd_record, False, False)
     p.add_argument("folder", help="what rehearse wrote")
     p.add_argument("--out")
@@ -332,5 +494,25 @@ def main(argv: Sequence[str] | None = None) -> None:
     p.add_argument("--searches", type=int, default=3, help="each with its own recordings")
     p.add_argument("--generations", type=int, default=40)
     p.add_argument("--population", type=int, default=16)
+    for name, run in (("learn", cmd_learn), ("judge", cmd_judge)):
+        p = add(name, run, True, False)
+        p.add_argument("trials", nargs="+", help="what identify was given, for judge also new ones")
+        p.add_argument("--found", required=True, help="folder that identify wrote")
+        p.add_argument("--out", default="artifacts/real2sim")
+        p.add_argument("--check", type=int, default=3, help="held-out trials choosing the round")
+        p.add_argument("--windows", type=int, default=96, help="of those trials")
+        if name == "learn":
+            p.add_argument("--rounds", type=int, default=6, help="of measuring and training")
+        else:
+            p.add_argument("--residual", required=True, help="residual.npz that learn wrote")
+            p.add_argument("--truth", help="truth.json of a rehearsal")
+            p.add_argument("--beyond", help="beyond.json of a rehearsal")
+            p.add_argument(
+                "--refit",
+                type=int,
+                default=0,
+                metavar="WINDOWS",
+                help="also search the parameters again, on so many windows of the training",
+            )
     args = parser.parse_args(argv)
     args.run(args)

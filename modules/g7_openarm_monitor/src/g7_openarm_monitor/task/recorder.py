@@ -28,6 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from g7_openarm_contact import calibrations
 from g7_openarm_contact.config import ContactConfig
 from g7_openarm_contact.recorder import inspect
 from g7_openarm_contact.recording import RawRecording
@@ -149,6 +150,7 @@ class Recorder:
         seconds = self._streams.seconds()
         self._status.write("saving")
         meta = running | {"seconds": round(seconds, 2), "bodies": dict(self._streams.bodies)}
+        meta["calibration"] = calibrations.keep()
         rec = self._streams.stop(meta)
         if rec.state is None:
             print("\nnot saved: nothing came from the arms")

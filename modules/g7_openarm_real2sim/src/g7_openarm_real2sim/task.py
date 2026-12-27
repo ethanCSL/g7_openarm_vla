@@ -17,6 +17,7 @@ import numpy as np
 
 from . import poses
 from .params import Parameter, ParameterSpace
+from .residual import ResidualSettings, settings_from
 
 HANDS = ("left", "right")
 COUPLINGS = ("helix", "keyed", "free")
@@ -67,6 +68,11 @@ class Coupling:
             raise ValueError(f"coupling.kind must be one of {COUPLINGS}, got {self.kind!r}")
         if self.kind == "helix" and (self.lead == 0 or self.pitch <= 0):
             raise ValueError("coupling: a helix needs its lead and pitch")
+
+    def on_helix(self, turn: float, near: float) -> float:
+        """[mm] Where the thread is at ``turn`` deg; of its pitches the one nearest to ``near``."""
+        depth = self.phase + self.lead * turn / 360.0
+        return depth + self.pitch * round((near - depth) / self.pitch)
 
 
 @dataclass(frozen=True)
@@ -146,6 +152,7 @@ class Task:
     sim: SimSettings = field(default_factory=SimSettings)
     fields: dict[str, str] = field(default_factory=dict)  # our name -> name in the recording
     mujoco: dict[str, Any] = field(default_factory=dict)  # mujoco_sim.Shape
+    residual: ResidualSettings | None = None  # the network of residual.py, learned afterwards
     # Motions to rehearse, name -> programme.Move values; [low, high] is drawn for every trial.
     motions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     start: tuple[float, ...] = (-5.0, 0.0, 0.0, 0.0, 0.0, -87.0)  # mating coordinates they begin at
@@ -197,6 +204,7 @@ def from_mapping(data: Mapping[str, Any]) -> Task:
         sim=_build(SimSettings, "sim", data.get("sim", {})),
         fields=dict(data.get("fields", {})),
         mujoco=dict(data.get("mujoco", {})),
+        residual=settings_from(data["residual"]) if "residual" in data else None,
         motions=dict(data.get("motions", {})),
         start=tuple(data.get("start", Task.start)),
         held_at=float(data.get("held_at", Task.held_at)),
@@ -209,7 +217,10 @@ def _read(path: Path) -> dict[str, Any]:
     if shared := data.pop("include", None):
         base = _read(path.parent / shared)
         both = [*base.get("parameter", []), *data.get("parameter", [])]
-        data = {**base, **data}
+        parts = {**base.get("parts", {})}
+        for name, part in data.get("parts", {}).items():
+            parts[name] = {**parts.get(name, {}), **part}
+        data = {**base, **data, "parts": parts}
         if both:
             data["parameter"] = list({p.get("name"): p for p in both}.values())
     return data
@@ -217,5 +228,6 @@ def _read(path: Path) -> dict[str, Any]:
 
 def load(path: str | Path) -> Task:
     """A task file. ``include = "robot.toml"`` pulls in what it shares with other tasks: a section
-    of its own replaces the shared one, a parameter only the one of the same name."""
+    of its own replaces the shared one, a parameter only the one of the same name, and of a part
+    only the numbers it names."""
     return from_mapping(_read(Path(path)))

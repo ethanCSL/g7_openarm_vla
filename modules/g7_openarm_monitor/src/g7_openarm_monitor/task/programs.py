@@ -28,6 +28,10 @@ from .settings import ConsoleSettings
 
 SCRIPTS = Path("scripts")
 KEEP_LINES = 400
+# Three videos are packed while the arms' controller has to answer within 50 ms: the cameras
+# wait for the processor, not the controller.
+CAMERAS_NICE = 10
+ANSWER_S = 4.0  # an answer of the arms' controller that takes longer got lost
 OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
     "arms": {"script": ("real_vr.py", "real.py")},
     "cameras": {"head": ("realsense", "zed2")},
@@ -79,8 +83,10 @@ class Child:
         log: Path,
         env: dict[str, str] | None = None,
         on_line: Callable[[str], bool] | None = None,
+        nice: int = 0,
     ) -> None:
-        """``on_line``: sees every line first, and keeps it from the output by returning True."""
+        """``on_line``: sees every line first, and keeps it from the output by returning True.
+        ``nice``: how much it steps aside for the others, as the command `nice` does."""
         self.command, self.since = command, time.time()
         self.lines: deque[str] = deque(maxlen=KEEP_LINES)
         self._line, self._on_line = "", on_line
@@ -89,7 +95,7 @@ class Child:
         # Its own session: Ctrl+C in the console's terminal does not reach it, and stopping it
         # reaches everything it started.
         self.process = subprocess.Popen(
-            command,
+            ["nice", "-n", str(nice), *command] if nice else command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -273,6 +279,13 @@ class Programs:
         script = f"cd {directory} && {self._remote_runs()} && kill -TERM $(cat {pid})"
         subprocess.run(self._ssh(script), capture_output=True, timeout=15, check=False)
 
+    def _remote_alive(self) -> bool:
+        script = f"cd {self.settings.robot.directory} && {self._remote_runs()}"
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            done = subprocess.run(self._ssh(script), capture_output=True, timeout=15, check=False)
+            return done.returncode == 0
+        return False
+
     def _env(self, name: str) -> dict[str, str] | None:
         if name != "mocap":
             return None  # as this program, G7_DDS_INTERFACE included
@@ -297,7 +310,8 @@ class Programs:
             if name == "arms":
                 self.arm_status, self._arm_asked = None, float("inf")
             try:
-                self._children[name] = Child(command, log, self._env(name), on_line)
+                nice = CAMERAS_NICE if name == "cameras" else 0
+                self._children[name] = Child(command, log, self._env(name), on_line, nice)
             except OSError as e:
                 raise ProgramError(f"無法啟動 {command[0]}：{e.strerror}") from e
             self._options[name] = options or {}
@@ -324,6 +338,9 @@ class Programs:
         }
         last = (send(signal.SIGTERM), 10.0)
         child.stop([first[name], last] if name in first else [last])
+        # What ended is the connection. The program is on the other computer.
+        if name == "robot" and self._remote_alive():
+            raise ProgramError("真機電腦上的 real_robot.py 還沒結束，請到那台電腦的終端機停掉它")
 
     def close(self) -> None:
         """The console ends: stop what it started, the robot computer's program excepted."""
@@ -362,11 +379,15 @@ class Programs:
         return False
 
     def _ask_arms(self) -> None:
-        """Once a second, and only when the last answer has arrived."""
+        """Once a second when the last answer has arrived, later when it got lost."""
         if self.running("arms") and time.monotonic() - self._arm_asked > 1.0:
-            self._arm_asked = float("inf")
+            self._arm_asked = time.monotonic() + ANSWER_S
             with contextlib.suppress(ProgramError):
                 self.say("arms", "status")
+
+    def arms_now(self) -> dict[str, str] | None:
+        """The arms' last answer, None where this page did not start them."""
+        return self.arm_status if self.running("arms") else None
 
     # ---------------------------------------------------------------- report
 

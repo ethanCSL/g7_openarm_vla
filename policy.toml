@@ -1,0 +1,26 @@
+# The learned policy on the robot (source `policy` of the operator console) and its server.
+# See modules/g7_openarm_policy/README.md. The cameras' serial numbers and the kind of head
+# camera are in [hommi] of config.toml, their size and rate in [cameras] of console.toml.
+
+[server]
+# run_gr00t_server.py: "127.0.0.1" on this computer, Thor's address when the model runs there.
+host = "127.0.0.1"
+port = 5555
+timeout_s = 2.0       # an answer later than this is given up; the arms finish the last chunk
+
+[policy]
+# The same words as in the demonstrations: `scripts/policy.py check DATASET` lists them.
+task = ""
+fps = 30              # steps per second of the dataset
+image_height = 256    # as in `convert --height`; 0 sends the pictures as they come
+replan_s = 0.3        # ask for a new chunk this long after the last one was asked for
+speed = 1.0           # playback of the predicted steps; 0.5 = half speed
+
+[limits]
+# On what is sent to the WBC. A target that wants to go faster is followed at this speed.
+hand_m_s = 0.25
+hand_deg_s = 90.0
+gripper_per_s = 3.0   # of the full opening
+# The first target must be this close to where the hands are, or the policy does not start.
+start_m = 0.10
+start_deg = 45.0

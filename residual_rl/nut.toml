@@ -1,0 +1,97 @@
+# The M16 nut of real2sim/m16_nut.toml, turned onto a bolt that a fixture holds, with letting go
+# and taking hold again. README.md explains the sections.
+task = "../real2sim/m16_nut.toml"
+holder = "fixture"
+start = [-4.0, 0.0, 0.0, 0.0, 0.0, -80.0]
+# deg the bolt is turned. The threads' starts meet once in a turn: with these they do in the first
+# half of what the wrist can turn. On the robot: find where they meet by turning the nut backwards
+# until it drops with a click, and clamp the bolt that way round.
+spin = [-15.0, 55.0]
+
+[correction]
+size = [4.0, 5.0, 5.0, 4.0, 4.0, 0.0]     # mm, deg; J5 needs all of its range for the turning
+rate = [15.0, 15.0, 15.0, 8.0, 8.0, 0.0]
+
+[guard]
+near = -2.0
+budget = [20.0, 20.0, 20.0, 2.0, 2.0, 2.0]
+
+[errors]
+policy = [0.0, 3.5, 3.5, 1.5, 1.5, 0.0]
+place = [12.0, 1.5]
+
+[goal]
+turns = 0.5
+seconds = 16.0
+slip = [8.0, 25.0]
+
+[parameters]
+thread_friction = [0.12, 0.35]
+pad_friction = [0.6, 1.1]
+pad_stiffness = [1.0e4, 4.0e4]
+clearance = [0.0, 0.06]
+grip_force = [14.0, 22.0]
+wrist_friction = [0.8, 2.0]
+arm_friction = [0.6, 1.4]
+delay = [0.002, 0.015]
+
+[[moves]]
+seconds = 0.3
+
+[[moves]]
+seconds = [0.3, 0.5]
+s = -1.0
+
+[[moves]]
+seconds = [0.4, 0.8]
+
+[[moves]]                 # onto the thread's start, 1 to 2 mm ahead of it
+seconds = 0.6
+s = [2.5, 3.5]
+
+[[moves]]
+seconds = [2.8, 3.6]
+s = [4.0, 5.0]
+turn = 80.0
+
+[[moves]]
+seconds = 0.2
+s = 3.2
+
+[[moves]]                 # let go, back, take hold
+seconds = 0.35
+closed = false
+
+[[moves]]
+seconds = [1.1, 1.4]
+turn = -40.0
+closed = false
+
+[[moves]]
+seconds = 0.5
+
+[[moves]]
+seconds = [2.0, 2.6]
+s = [4.5, 5.5]
+turn = 80.0
+
+[[moves]]
+seconds = 0.2
+s = 3.9
+
+[[moves]]
+seconds = 0.35
+closed = false
+
+[[moves]]
+seconds = [1.1, 1.4]
+turn = -40.0
+closed = false
+
+[[moves]]
+seconds = 0.5
+
+[[moves]]
+seconds = [2.0, 2.6]
+s = [5.2, 6.2]
+turn = 80.0

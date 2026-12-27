@@ -60,6 +60,24 @@ def test_rows_become_a_recording_the_pipeline_can_load(tmp_path, cfg):
     assert back.meta["mocap_clock"] == "stamp" and back.meta["mocap_clock_offset_s"] == 0.0
 
 
+def test_hand_targets_and_odometry_are_kept_where_they_are_sent(tmp_path, cfg):
+    kept = rows()
+    assert not any(k.startswith(("target", "policy", "odom")) for k in assemble(kept, META).extra)
+    t = [row[0] for row in kept["cmd"]]
+    kept["target"] = [(a, *range(19)) for a in t]
+    kept["odom"] = [(a, *range(13)) for a in t]
+    rec = assemble(kept, META)
+    assert inspect(rec, cfg, robot=True, hands=True) == []
+    rec.save(tmp_path / "a.npz")
+    extra = recording.load(tmp_path / "a.npz").extra
+    assert extra["target_t"].tolist() == t and extra["odom_t"].tolist() == t
+    assert extra["target_right"][0].tolist() == list(range(7, 14))
+    assert extra["target_grip"][0].tolist() == [14, 15]
+    assert extra["target_look_at"][0].tolist() == [16, 17, 18]
+    assert extra["odom_pose"][0].tolist() == list(range(7))
+    assert extra["odom_twist"][0].tolist() == list(range(7, 13))
+
+
 def test_a_recording_of_another_task_needs_no_bolt_or_nut(tmp_path, cfg):
     kept = rows()
     kept["mocap_cup"] = kept.pop("mocap_nut")
@@ -183,6 +201,10 @@ def test_over_dds(tmp_path, cfg):
     kin = TcpKinematics()
     world = synthetic.make_world(np.random.default_rng(3), kin, cfg.thread)
     source = synthetic.make_trial("dropped", 3, world, kin, cfg.thread)
+    n = len(source.cmd.t)
+    for i, name in enumerate(("target_left", "target_right", "odom_pose")):
+        source.extra[name] = np.arange(n)[:, None] + np.arange(7) / 10 + i
+    source.extra["target_grip"] = np.arange(n)[:, None] / n * [1.0, 0.5]
     source.save(tmp_path / "source.npz")
     opti = OptiTrackConfig.load()
     opti = replace(
@@ -210,6 +232,11 @@ def test_over_dds(tmp_path, cfg):
         np.testing.assert_allclose(value, source.state.data[key][tick], atol=1e-5)
     for key, value in rec.cmd.data.items():
         np.testing.assert_allclose(value, source.cmd.data[key][cmd_tick], atol=1e-5)
+    for name in ("target_left", "target_right", "target_grip", "odom_pose"):
+        sent = np.searchsorted(source.extra[name][:, 0], rec.extra[name][:, 0] - 1e-9)
+        assert len(sent) > 300
+        np.testing.assert_allclose(rec.extra[name], source.extra[name][sent], atol=1e-9)
+    assert "policy_t" not in rec.extra
     nut = source.mocap["nut"]
     zero = np.median(rec.state.t - source.state.t[tick])
     at = np.searchsorted(nut.t, rec.mocap["nut"].t - zero - 0.004)

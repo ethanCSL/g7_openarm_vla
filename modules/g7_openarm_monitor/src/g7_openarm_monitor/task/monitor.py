@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from g7_openarm_contact.recorder import MOCAP_HZ, ROBOT_HZ
+from g7_openarm_contact.recorder import MOCAP_LEAST_HZ, ROBOT_HZ
 from g7_openarm_contact.recording import JOINT_NAMES, RawRecording
 from g7_openarm_lowlevel.reference_generator import POS_MAX, POS_MIN
 from g7_openarm_optitrack.calibration import Calibration
@@ -51,7 +51,7 @@ def stream_health(rec: RawRecording, now: float, objects: list[str]) -> dict[str
     out: dict[str, dict[str, Any]] = {}
     stop, start = now - LATE_S, now - LATE_S - 1.0 / UPDATE_HZ
     for name in ("state", "cmd", *ROLES, *objects):
-        hz = ROBOT_HZ if name in ("state", "cmd") else MOCAP_HZ
+        hz = ROBOT_HZ if name in ("state", "cmd") else MOCAP_LEAST_HZ
         stream = {"state": rec.state, "cmd": rec.cmd}.get(name) or rec.mocap.get(name)
         if stream is None or stream.t[-1] < now - SILENT_S:
             out[name] = {"level": LOST, "hz": 0, "why": "silent"}

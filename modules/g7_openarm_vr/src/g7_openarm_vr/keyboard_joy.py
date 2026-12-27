@@ -94,8 +94,7 @@ class KeyboardJoyNode:
                 # Publish continuously: WBC stops the base if samples stop.
                 self.vrjoy_publisher.Write(VRJoy(**axes))
                 sys.stdout.write(
-                    f"\rfwd {axes['ly']:+.0f}  left {-axes['lx']:+.0f}  "
-                    f"ccw {-axes['rx']:+.0f}   "
+                    f"\rfwd {axes['ly']:+.0f}  left {-axes['lx']:+.0f}  ccw {-axes['rx']:+.0f}   "
                 )
                 sys.stdout.flush()
         finally:

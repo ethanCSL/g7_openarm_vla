@@ -1,0 +1,22 @@
+# A robot to try stage 2 on before there is one: the peg of peg.toml, off in ways that its
+# training does not know. Never train stage 1 on it.
+include = "peg.toml"
+name = "peg"
+task = "../real2sim/peg_in_hole.toml"
+
+[errors]
+bias = [0.0, 2.5, -1.5, 0.8, 0.6, 0.0]     # the policy always misses to the same side
+policy = [0.0, 1.5, 1.5, 0.7, 0.7, 0.0]
+
+[parameters]                               # at the edge of what stage 1 has seen, and past it
+hole_friction = [0.30, 0.38]
+pad_friction = [0.7, 0.8]
+clearance = [0.0, 0.02]
+wrist_friction = [1.8, 2.4]
+
+[beyond]                                   # real2sim's unmodelled.py
+drag = 2.0
+slow = 0.5
+spot = 3.0
+at = 12.0
+width = 2.0

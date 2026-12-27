@@ -10,6 +10,7 @@ import numpy as np
 from .cmaes import CMAES
 from .loss import Loss
 from .placement import Placer
+from .residual import Probe, Residual
 from .simulator import Motion, Simulator, run_all
 from .task import Task
 from .trials import Trial, Window
@@ -35,19 +36,26 @@ class Problem:
         self.batch, self.placed = placer.batch(trials, windows)
         self.loss = Loss(task, trials, windows, self.placed, placer.kin[task.moving_hand])
 
-    def replay(self, points: np.ndarray) -> Motion:
+    def replay(self, points: np.ndarray, residual: Residual | None = None) -> Motion:
         """Every window at every point (P, K) of the unit cube, windows fastest."""
         P, W = len(points), len(self.windows)
         values = self.task.space.values(np.repeat(points, W, axis=0))
-        return run_all(self.sim, self.batch.pick(np.tile(np.arange(W), P)), values)
+        return run_all(self.sim, self.batch.pick(np.tile(np.arange(W), P)), values, residual)
 
-    def mean_chi2(self, points: np.ndarray) -> np.ndarray:
-        return self.loss.mean_chi2(self.replay(points), len(points))
+    def replay_some(
+        self, index: np.ndarray, point: np.ndarray, residual: Residual, probe: Probe
+    ) -> Motion:
+        """The windows ``index``, once each, at one point, with a probe on top of the residual."""
+        values = self.task.space.values(np.repeat(point[None], len(index), axis=0))
+        return run_all(self.sim, self.batch.pick(index), values, residual, probe)
 
-    def cost(self, points: np.ndarray) -> np.ndarray:
+    def mean_chi2(self, points: np.ndarray, residual: Residual | None = None) -> np.ndarray:
+        return self.loss.mean_chi2(self.replay(points, residual), len(points))
+
+    def cost(self, points: np.ndarray, residual: Residual | None = None) -> np.ndarray:
         """(P,), what was known beforehand included."""
         prior = np.sum(self.task.space.prior_residuals(points) ** 2, axis=1)
-        return self.loss.cost(self.mean_chi2(points)) + prior / self.independent
+        return self.loss.cost(self.mean_chi2(points, residual)) + prior / self.independent
 
     @property
     def independent(self) -> float:

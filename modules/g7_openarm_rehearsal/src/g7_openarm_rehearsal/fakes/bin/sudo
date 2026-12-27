@@ -1,0 +1,4 @@
+#!/bin/bash
+# Stands in for sudo: the pretended robot has no CAN interface to set up.
+while [[ "$1" == -* ]]; do shift; done
+[[ $# -eq 0 ]] || exec "$@"

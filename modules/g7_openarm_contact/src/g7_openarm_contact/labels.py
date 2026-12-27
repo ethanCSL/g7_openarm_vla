@@ -89,6 +89,8 @@ class Labels:
     helix_error: np.ndarray  # (N,) [mm]
     s: np.ndarray  # (N,) smoothed [mm]
     events: list[dict] = field(default_factory=list)
+    # More (N,) flags of one kind of task.
+    extra: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 def lead_ratio(s: np.ndarray, theta: np.ndarray, hz: float, cfg: ContactConfig) -> tuple:
@@ -113,13 +115,31 @@ def lead_ratio(s: np.ndarray, theta: np.ndarray, hz: float, cfg: ContactConfig) 
     return np.where(known, ratio, np.nan), std
 
 
-def _over(x: np.ndarray, limit: float, sigma: float) -> np.ndarray:
+def over(x: np.ndarray, limit: float, sigma: float) -> np.ndarray:
     """Cost of ``x`` lying above ``limit``."""
     return 0.5 * (np.maximum(np.nan_to_num(x - limit, nan=0.0), 0.0) / sigma) ** 2
 
 
-def _gauss(x: np.ndarray, mean: float, sigma: np.ndarray | float) -> np.ndarray:
+def gauss(x: np.ndarray, mean: float, sigma: np.ndarray | float) -> np.ndarray:
     return 0.5 * ((x - mean) / sigma) ** 2 + np.log(sigma * np.sqrt(2 * np.pi))
+
+
+class Evidence:
+    """(N, 4) negative log-likelihoods per sample, summed over the kinds of evidence."""
+
+    def __init__(self, n: int) -> None:
+        self.costs = np.zeros((n, 4))
+
+    def add(self, columns: dict[int, np.ndarray | float], where: np.ndarray | None = None) -> None:
+        """One kind of evidence, mode -> cost, 0 for the modes left out; capped at COST_CAP."""
+        term = np.zeros_like(self.costs)
+        for mode, cost in columns.items():
+            term[:, mode] = cost
+        term -= term.min(axis=1, keepdims=True)
+        term = np.minimum(term, COST_CAP)
+        if where is not None:
+            term[~where] = 0.0
+        self.costs += term
 
 
 def mode_costs(
@@ -140,36 +160,27 @@ def mode_costs(
 
     ``grasped``: the right gripper holds the nut. ``slipping``: the nut or the bolt turns in
     its gripper."""
-    n, L, pitch = len(s), cfg.labels, cfg.thread.pitch
-    costs = np.zeros((n, 4))
-
-    def add(columns: dict[int, np.ndarray | float], where: np.ndarray | None = None) -> None:
-        term = np.zeros((n, 4))
-        for mode in range(4):
-            term[:, mode] = columns.get(mode, 0.0)
-        term -= term.min(axis=1, keepdims=True)
-        term = np.minimum(term, COST_CAP)
-        if where is not None:
-            term[~where] = 0.0
-        np.add(costs, term, out=costs)
+    L, pitch = cfg.labels, cfg.thread.pitch
+    evidence = Evidence(len(s))
+    add = evidence.add
 
     # Beside the bolt, not on its axis: nothing below can hold.
     off = np.linalg.norm(nut.lateral, axis=1)
     beside = np.nan_to_num(off) > cfg.thread.major / 2
     add({FACE: COST_CAP, ENGAGED: COST_CAP, JAMMED: COST_CAP}, beside)
-    loose = _over(off, cfg.thread.radial_play, L.lateral_sigma)
+    loose = over(off, cfg.thread.radial_play, L.lateral_sigma)
     add({ENGAGED: loose}, ~beside)
 
     # Depth: without the thread the nut stops at the thread start. A nut in the air can be
     # anywhere in front of the bolt, so one found just there is most likely resting on it.
     if touch is not None:
         air = np.log(AIR_MM / (touch[1] - touch[0] + 2 * L.s_sigma))
-        above, deep = _over(-s, -touch[0], L.s_sigma), _over(s, touch[1], L.s_sigma)
+        above, deep = over(-s, -touch[0], L.s_sigma), over(s, touch[1], L.s_sigma)
         add(
             {
-                NO_CONTACT: air + _over(s, touch[0], L.s_sigma),
+                NO_CONTACT: air + over(s, touch[0], L.s_sigma),
                 FACE: above + deep,
-                ENGAGED: _over(-s, -touch[1], L.s_sigma),
+                ENGAGED: over(-s, -touch[1], L.s_sigma),
                 JAMMED: above,
             },
             ~beside,
@@ -180,7 +191,7 @@ def mode_costs(
     on_helix = np.hypot(cfg.thread.axial_play / np.sqrt(12.0), L.s_sigma)
     anywhere = np.log(pitch)
     known = np.isfinite(helix_error) & ~beside
-    near = _gauss(np.nan_to_num(helix_error), 0.0, on_helix)
+    near = gauss(np.nan_to_num(helix_error), 0.0, on_helix)
     add(
         {
             ENGAGED: near,
@@ -195,28 +206,28 @@ def mode_costs(
     known = np.isfinite(ratio) & ~beside
     r, sd = np.nan_to_num(ratio), np.hypot(np.where(known, ratio_std, 1.0), L.lead_sigma)
     # A window over a drop, or over the way back up, holds a step: any slope at all.
-    step = _gauss(r, 0.0, STEP_RATIO) + 1.0
-    any_ratio = np.minimum(_gauss(r, 0.5, np.hypot(sd, ANY_RATIO)), step)
-    spinning = np.where(rate < 0, _gauss(r, 0.5, np.hypot(sd, 0.4)), _gauss(r, 0.0, sd))
+    step = gauss(r, 0.0, STEP_RATIO) + 1.0
+    any_ratio = np.minimum(gauss(r, 0.5, np.hypot(sd, ANY_RATIO)), step)
+    spinning = np.where(rate < 0, gauss(r, 0.5, np.hypot(sd, 0.4)), gauss(r, 0.0, sd))
     spinning = np.minimum(spinning, step)
     add(
-        {ENGAGED: _gauss(r, 1.0, sd), FACE: spinning, NO_CONTACT: any_ratio, JAMMED: any_ratio},
+        {ENGAGED: gauss(r, 1.0, sd), FACE: spinning, NO_CONTACT: any_ratio, JAMMED: any_ratio},
         known,
     )
 
     # Axes in line.
-    tilted = _over(nut.tilt_deg, cfg.thread.engaged_tilt, 0.5)
+    tilted = over(nut.tilt_deg, cfg.thread.engaged_tilt, 0.5)
     add({ENGAGED: tilted}, np.isfinite(nut.tilt_deg))
 
     # The hand's lag behind its command, while it holds the nut.
-    standing = _over(np.abs(rate), L.stall_rate, L.stall_rate / 2)
+    standing = over(np.abs(rate), L.stall_rate, L.stall_rate / 2)
     if robot is None:
         add({JAMMED: COST_CAP})
     else:
         # Friction alone makes a moving hand lag: a lag counts from what free motion showed.
         held = grasped & np.isfinite(robot.press) & np.isfinite(robot.windup)
         lag = np.nan_to_num(robot.press)
-        unpressed = _gauss(lag, 0.0, max(L.press_sigma, robot.free_press / 1.64))
+        unpressed = gauss(lag, 0.0, max(L.press_sigma, robot.free_press / 1.64))
         pressed = np.log(PRESS_RANGE_MM)
         add({NO_CONTACT: unpressed, FACE: pressed, ENGAGED: pressed, JAMMED: pressed}, held)
         blocked = np.abs(robot.windup)
@@ -224,14 +235,15 @@ def mode_costs(
             slipping, L.slip_windup_deg, L.windup_free_deg if robot.friction_off else L.windup_deg
         )
         limit = np.maximum(limit, robot.free_windup)
-        free = _over(blocked, limit, L.windup_sigma)
-        stuck = _over(-blocked, -limit, L.windup_sigma) + standing
+        # A nut that turns is not stuck, however far a hand in a hurry is ahead of it.
+        free = np.where(np.abs(rate) > L.stall_rate, 0.0, over(blocked, limit, L.windup_sigma))
+        stuck = over(-blocked, -limit, L.windup_sigma) + standing
         add({NO_CONTACT: free, FACE: free, ENGAGED: free, JAMMED: stuck}, held)
         add({JAMMED: COST_CAP}, ~held)
     if torque is not None and cfg.signals.use_torque:
         size = np.sqrt(np.nanmean(torque**2, axis=1))
-        add({NO_CONTACT: _over(size, cfg.signals.torque_sigma, 1.0)}, np.isfinite(size))
-    return costs
+        add({NO_CONTACT: over(size, cfg.signals.torque_sigma, 1.0)}, np.isfinite(size))
+    return evidence.costs
 
 
 def decode(costs: np.ndarray, valid: np.ndarray, hz: float, cfg: ContactConfig) -> tuple:
@@ -268,7 +280,7 @@ def decode(costs: np.ndarray, valid: np.ndarray, hz: float, cfg: ContactConfig) 
     return mode, confidence
 
 
-def _lasting(mask: np.ndarray, samples: int) -> np.ndarray:
+def lasting(mask: np.ndarray, samples: int) -> np.ndarray:
     out = np.zeros(len(mask), dtype=bool)
     for start, stop in runs(mask):
         out[start:stop] = stop - start >= samples
@@ -297,7 +309,7 @@ def slips(moved: np.ndarray, grasped: np.ndarray, hz: float, cfg: ContactConfig)
         out[0, a:b] = np.abs(step[:, 5]) > L.slip_deg
         out[1, a:b] = np.abs(step[:, 2]) > L.slip_mm
         out[2, a:b] = np.linalg.norm(step[:, 3:5], axis=1) > L.slip_deg
-    return tuple(_lasting(flag, least) for flag in out)
+    return tuple(lasting(flag, least) for flag in out)
 
 
 def label(
@@ -344,7 +356,7 @@ def label(
     mode, confidence = decode(costs, valid, hz, cfg)
     touching = (mode == FACE) | (mode == ENGAGED) | (mode == JAMMED)
     tilt = local_line(nut.tilt_deg, int(SMOOTH_S * hz), hz)[0]
-    crossed = _lasting(touching & (np.nan_to_num(tilt) > L.cross_tilt), int(MIN_CROSS_S * hz))
+    crossed = lasting(touching & (np.nan_to_num(tilt) > L.cross_tilt), int(MIN_CROSS_S * hz))
     # Tilted on the end face is only a bad approach; with the hand blocked it is cross-threaded.
     for start, stop in runs(crossed):
         crossed[start:stop] = np.any(mode[start:stop] == JAMMED)
@@ -393,10 +405,8 @@ def find_events(
     hold: Hold,
     cfg: ContactConfig,
 ) -> list[dict]:
-    hz, mode, grasped = cfg.sync.hz, labels.mode, labels.grasped
-    found: list[tuple[float, str]] = []
-    if np.any(mode > NO_CONTACT):
-        found.append((t[np.argmax(mode > NO_CONTACT)], "contact"))
+    hz, mode = cfg.sync.hz, labels.mode
+    found = common_events(t, labels, T_hand, T_nut_axis, hold)
     for index in on_thread(mode):
         found.append((t[index[0]], "engaged"))
         far = np.flatnonzero(
@@ -404,11 +414,6 @@ def find_events(
         )
         if len(far):
             found.append((t[index[far[0]]], "engaged_confirmed"))
-    found += [
-        (t[start], "jam")
-        for start, _ in runs(mode == JAMMED)
-        if start == 0 or mode[start - 1] != INVALID
-    ]
 
     # A drop: the thread starts pass each other while turning backwards and the nut falls in.
     k = max(int(DROP_S * hz), 1)
@@ -424,7 +429,30 @@ def find_events(
         if t[i] - last > MIN_DROP_GAP_S:
             found.append((t[i], "drop"))
             last = t[i]
+    return listed(found)
 
+
+def listed(found: list[tuple[float, str]]) -> list[dict]:
+    return [{"t": float(time), "event": name} for time, name in sorted(found)]
+
+
+def common_events(
+    t: np.ndarray,
+    labels: Labels,
+    T_hand: np.ndarray | None,
+    T_nut_axis: np.ndarray,
+    hold: Hold,
+) -> list[tuple[float, str]]:
+    """Of every kind of task: the first contact, jams, and what happens in the grippers."""
+    mode, grasped = labels.mode, labels.grasped
+    found: list[tuple[float, str]] = []
+    if np.any(mode > NO_CONTACT):
+        found.append((t[np.argmax(mode > NO_CONTACT)], "contact"))
+    found += [
+        (t[start], "jam")
+        for start, _ in runs(mode == JAMMED)
+        if start == 0 or mode[start - 1] != INVALID
+    ]
     last = -np.inf
     for start, stop in runs(labels.bolt_turn | labels.bolt_slide | labels.bolt_tilt):
         if t[start] - last > MIN_SLIP_GAP_S:
@@ -443,7 +471,7 @@ def find_events(
             turn = hand_turn(T_hand[start:stop], T_nut_axis[start:stop])
             if len(turn) and np.nanmin(turn) < -REWRIST_DEG:
                 found.append((t[start + int(np.argmax(turn < -REWRIST_DEG))], "rewrist"))
-    return [{"t": float(time), "event": name} for time, name in sorted(found)]
+    return found
 
 
 def local_mean(x: np.ndarray, low: int, high: int) -> np.ndarray:
@@ -496,10 +524,6 @@ def outcome(
         after = float(net[-1] - net[np.searchsorted(t, useful[0])]) if useful else 0.0
     last = mode[seen][-int(0.3 * hz) :] if np.any(seen) else np.array([INVALID])
     ends_on = np.mean(last == ENGAGED) > 0.5
-    there = np.isfinite(hold.moved[:, 0])
-    gone = bolt_gone(hold)[there][-int(0.3 * hz) :] if np.any(there) else np.zeros(1)
-    away = seen & ((np.linalg.norm(nut.lateral, axis=1) > LOST_MM) | (nut.s < -LOST_MM))
-    released = seen & ~labels.grasped
     names = {e["event"] for e in labels.events}
     stages = {
         "contact": "contact" in names,
@@ -507,22 +531,17 @@ def outcome(
         "one_turn": bool(net[-1] >= cfg.labels.success_turns) if len(net) else False,
         "feed_after_regrasp": bool(after > cfg.labels.confirm_deg / 360.0),
         "on_thread_at_end": bool(ends_on),
-        "bolt_held_at_end": not np.mean(gone) > 0.5,
+        "bolt_held_at_end": bolt_held_at_end(hold, hz),
     }
+    left = left_behind(nut, labels, T_hand, T_nut_axis)
     if all(stages.values()):
         result = "success"
     elif not stages["bolt_held_at_end"]:
         result = "bolt_dropped"
     elif np.any(labels.cross_thread):
         result = "cross_thread"
-    elif np.any(released & away):
-        # The nut left the bolt with the gripper open: carried by a pad, or fallen.
-        result = "dropped"
-        if T_hand is not None:
-            at = (se3.inv(T_hand) @ T_nut_axis)[:, :3, 3] * 1e3
-            off = np.linalg.norm(at - np.nanmedian(at[labels.grasped], axis=0), axis=1)
-            if np.nanmedian(off[released & away]) < CARRIED_MM:
-                result = "stuck_to_pad"
+    elif left:
+        result = left
     elif np.count_nonzero(mode == JAMMED) > 0.3 * hz:
         result = "jam"
     elif not stages["engaged"]:
@@ -535,6 +554,29 @@ def outcome(
         "turns": float(net[-1]) if len(net) else 0.0,
         "bolt_shift": bolt_shift(hold),
     }
+
+
+def bolt_held_at_end(hold: Hold, hz: float) -> bool:
+    there = np.isfinite(hold.moved[:, 0])
+    gone = bolt_gone(hold)[there][-int(0.3 * hz) :] if np.any(there) else np.zeros(1)
+    return not np.mean(gone) > 0.5
+
+
+def left_behind(
+    nut: NutPose, labels: Labels, T_hand: np.ndarray | None, T_nut_axis: np.ndarray
+) -> str | None:
+    """Whether the nut left the bolt with the gripper open: carried by a pad, or fallen."""
+    seen = labels.mode != INVALID
+    away = seen & ((np.linalg.norm(nut.lateral, axis=1) > LOST_MM) | (nut.s < -LOST_MM))
+    lost = away & ~labels.grasped
+    if not np.any(lost):
+        return None
+    if T_hand is not None:
+        at = (se3.inv(T_hand) @ T_nut_axis)[:, :3, 3] * 1e3
+        off = np.linalg.norm(at - np.nanmedian(at[labels.grasped], axis=0), axis=1)
+        if np.nanmedian(off[lost]) < CARRIED_MM:
+            return "stuck_to_pad"
+    return "dropped"
 
 
 def bolt_shift(hold: Hold) -> dict[str, float]:

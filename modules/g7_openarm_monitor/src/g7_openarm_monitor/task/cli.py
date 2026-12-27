@@ -16,6 +16,7 @@ See modules/g7_openarm_monitor/README.md.
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sys
 import webbrowser
@@ -31,7 +32,7 @@ from . import cameras, demo, settings
 from .console import Console
 from .export import reports, write_page
 from .monitor import Monitor
-from .programs import Programs
+from .programs import ProgramError, Programs
 from .recorder import record
 from .server import serve
 from .settings import DEFAULT_PATH
@@ -47,6 +48,13 @@ def _arms(path: Path) -> Calibration | None:
         return Calibration.load(path)
     print(f"no arm calibration ({path}): OptiTrack and the joint angles cannot be compared")
     return None
+
+
+def _terminal_closed(number: int, frame: object) -> None:
+    """Ends as with Ctrl+C: what this started has sessions of its own and would run on. Nothing
+    can be printed any more, and trying to must not keep it from stopping them."""
+    sys.stdout = sys.stderr = open(os.devnull, "w")  # noqa: SIM115
+    raise KeyboardInterrupt
 
 
 def _run(monitor: Monitor, args: argparse.Namespace, console: Console | None = None) -> None:
@@ -66,6 +74,7 @@ def _run(monitor: Monitor, args: argparse.Namespace, console: Console | None = N
     if args.open:
         webbrowser.open(url)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
+    signal.signal(signal.SIGHUP, _terminal_closed)
     try:
         task.run()
     except KeyboardInterrupt:
@@ -92,7 +101,10 @@ def cmd_live(args: argparse.Namespace) -> None:
         head = cameras.hommi_section().get("head_camera", "realsense")
         console = Console(cfg, programs, args.out, args.out / STATUS_FILE, head)
         monitor.needed = console.needs
-        programs.start("recorder")  # it only listens
+        try:
+            programs.start("recorder")  # it only listens
+        except ProgramError as e:  # one is left from before; the page shows it
+            print(f"recorder: {e}")
     _run(monitor, args, console)
 
 

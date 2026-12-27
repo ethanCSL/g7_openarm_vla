@@ -14,6 +14,8 @@ class Topics:
     odom = "rt/odom"
     target = "rt/target"
     wbclowcmd = "rt/wbclowcmd"
+    wbctarget = "rt/wbctarget"  # the Target the WBC follows, whatever source sent it
+    policytarget = "rt/policytarget"  # the Target of the policy, before any correction
     vrjoy = "rt/vrjoy"
     mocap = "rt/mocap"
     ui_request = "rt/ui/request"

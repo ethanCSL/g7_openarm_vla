@@ -49,6 +49,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from .hardware import config_offsets
 from .sweep import Sweep, find_sweeps, joint_velocity
 from .torque_log import TorqueRecording
 
@@ -742,20 +743,8 @@ def plot(fits: dict[str, ArmFit], path: str | Path, title: str = "") -> Path:
 
 
 def hardware_offsets(fits: dict[str, ArmFit], hardware: dict[str, Any]) -> dict[str, dict]:
-    """Per arm: the change to <arm>_arm_offset (rad) and the result from ``hardware``
-    ([hardware] of a config.toml: <arm>_arm_direction / <arm>_arm_offset)."""
-    out = {}
-    for arm, fa in fits.items():
-        direction = hardware.get(f"{arm}_arm_direction")
-        offset = hardware.get(f"{arm}_arm_offset")
-        if direction is None or offset is None or len(direction) < JOINTS:
-            continue
-        change = np.array(direction[:JOINTS], dtype=np.float64) * fa.offset
-        new = list(offset)
-        for j in range(JOINTS):
-            new[j] = round(float(offset[j]) + float(change[j]), 6)
-        out[arm] = {"change": change, "old": list(offset), "new": new}
-    return out
+    """hardware.config_offsets of the fitted offsets."""
+    return config_offsets({arm: fa.offset for arm, fa in fits.items()}, hardware)
 
 
 def common_j1(fits: dict[str, ArmFit]) -> float | None:

@@ -137,7 +137,7 @@ class ThreadCalibration:
         return cls(**data)
 
 
-def _frame(axis: np.ndarray, point: np.ndarray) -> np.ndarray:
+def frame(axis: np.ndarray, point: np.ndarray) -> np.ndarray:
     """Right-handed frame at ``point`` with z along ``axis``; x near the body's own x axis."""
     z = axis / np.linalg.norm(axis)
     seed = np.eye(3)[0] if abs(z[0]) < 0.9 else np.eye(3)[1]
@@ -149,7 +149,7 @@ def _frame(axis: np.ndarray, point: np.ndarray) -> np.ndarray:
     return T
 
 
-def _axis_line(motion: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def axis_line(motion: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Direction of, and a point on, the one screw axis of the motions (N, 4, 4)."""
     rotvec = se3.rotation_vectors(motion)
     big = np.linalg.norm(rotvec, axis=1) > np.radians(20.0)
@@ -163,7 +163,7 @@ def _axis_line(motion: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return axis, np.linalg.lstsq(np.vstack([lhs, axis]), np.append(rhs, 0.0), rcond=None)[0]
 
 
-def _tilted(T: np.ndarray, d: np.ndarray) -> np.ndarray:
+def tilted(T: np.ndarray, d: np.ndarray) -> np.ndarray:
     """T with its axis turned by d[:2] [rad] and moved sideways by d[2:] [m]."""
     return T @ se3.from_rotvec([d[0], d[1], 0.0], [d[2], d[3], 0.0])
 
@@ -197,18 +197,18 @@ def calibrate(
     if len(bolt) < 50:
         raise ThreadCalibrationError("bolt and nut are hardly ever tracked together")
     M = se3.inv(bolt) @ nut  # nut body in bolt body = A Screw(theta) B
-    a, pa = _axis_line(M @ se3.inv(M[0]))
-    b, pb = _axis_line(se3.inv(M[0]) @ M)
+    a, pa = axis_line(M @ se3.inv(M[0]))
+    b, pb = axis_line(se3.inv(M[0]) @ M)
     if (M[0][:3, :3] @ b) @ a < 0:
         b = -b
-    A0, N0 = _frame(a, pa), _frame(b, pb)
+    A0, N0 = frame(a, pa), frame(b, pb)
     if np.mean((se3.inv(A0) @ M @ N0)[-20:, 2, 3]) < np.mean((se3.inv(A0) @ M @ N0)[:20, 2, 3]):
-        A0, N0 = _frame(-a, pa), _frame(-b, pb)  # z the way the nut goes on
+        A0, N0 = frame(-a, pa), frame(-b, pb)  # z the way the nut goes on
 
     pick = np.linspace(0, len(M) - 1, min(FIT_SAMPLES, len(M))).round().astype(int)
 
     def coordinates(params: np.ndarray, poses: np.ndarray) -> NutPose:
-        A, N = _tilted(A0, params[:4]), _tilted(N0, params[4:8])
+        A, N = tilted(A0, params[:4]), tilted(N0, params[4:8])
         return axis_coordinates(se3.inv(A) @ poses @ N)
 
     def residuals(params: np.ndarray) -> np.ndarray:
@@ -241,7 +241,7 @@ def calibrate(
             "the recording must start with the nut still for a second, its outer face flush "
             "with the bolt's end face"
         )
-    A, N = _tilted(A0, fit.x[:4]), _tilted(N0, fit.x[4:8])
+    A, N = tilted(A0, fit.x[:4]), tilted(N0, fit.x[4:8])
     # Flush: the leading face is one nut height past the bolt's end.
     A = A @ se3.from_rotvec(np.zeros(3), [0, 0, (np.median(c.s[:still]) - thread.nut_height) / 1e3])
     s = c.s - np.median(c.s[:still]) + thread.nut_height

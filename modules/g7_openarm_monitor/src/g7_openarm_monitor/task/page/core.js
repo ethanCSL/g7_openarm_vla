@@ -141,6 +141,11 @@ const CHECKS = [
   [/^the hardware ignored rt\/lowcmd.* for ([\d.]+)%/, (m) => `硬體有 ${m[1]}% 的時間沒有採用命令`],
   [/^a motor missed its feedback for ([\d.]+)%/, (m) => `馬達有 ${m[1]}% 的時間沒有回報`],
   [/^(\w+) camera: (\d+) frames dropped$/, (m) => `${CAMERAS[m[1]] ?? m[1]}相機漏存 ${m[2]} 格`],
+  [/^(\w+) camera: no picture for ([\d.]+) s$/, (m) => `${CAMERAS[m[1]] ?? m[1]}相機有 ${m[2]} 秒沒有畫面`],
+  [/^(\w+) camera: not recorded, (.*)$/, (m) => `${CAMERAS[m[1]] ?? m[1]}相機沒有錄到：${m[2]}`],
+  [/^(\w+) sent nothing at (\d+) s$/, (m) => `${m[1] === "vr" ? "Quest" : m[1]} 在第 ${m[2]} 秒沒有送資料，兩手停在原地`],
+  [/^the arms stopped following at (\d+) s \((.*)\)$/, (m) => `手臂在第 ${m[1]} 秒停止跟隨（${m[2]}）`],
+  [/^the arms never followed \((.*)\)$/, (m) => `整筆錄製手臂都沒有跟隨（${m[1]}），要先等「回初始姿勢」到位，再按「開始跟隨」`],
 ];
 const CAMERAS = { head: "頭部", left_wrist: "左腕", right_wrist: "右腕" };
 function checked(text) {

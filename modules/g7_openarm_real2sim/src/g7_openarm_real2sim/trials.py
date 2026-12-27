@@ -17,6 +17,7 @@ another task, or from another pipeline, needs no change here. What must be in it
 from __future__ import annotations
 
 import json
+import warnings
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +48,7 @@ class Trial:
     age: np.ndarray  # (T,) seconds since the newest command was sent
     command: dict[str, np.ndarray]
     phase: float | None = None  # [mm] of the parts as calibrated, coupling_phase()
+    offset_given: bool = True  # False: nobody measured mark_offset, 0 is assumed
 
     def __len__(self) -> int:
         return len(self.q)
@@ -96,6 +98,7 @@ def load_trial(path: str | Path, task: Task) -> Trial:
     held_by = str(info.get(f"{task.fixed}_held_by", info.get("fixed_held_by", "fixture")))
     if held_by not in ("fixture", *HANDS):
         raise ValueError(f"{path}: the {task.fixed} is held by {held_by!r}?")
+    offset_given = "mark_offset_mm" in info or task.parts[task.moving].mark_offset != 0.0
     offset = info.get("mark_offset_mm", task.parts[task.moving].mark_offset * 1e3)
     ahead = poses.from_mating([float(offset), 0.0, 0.0, 0.0, 0.0, 0.0])
     moving, fixed = moving @ ahead, fixed @ ahead
@@ -126,6 +129,7 @@ def load_trial(path: str | Path, task: Task) -> Trial:
         openness=get("state_grip"),
         age=data["cmd_age"] if "cmd_age" in data else np.zeros(len(t)),
         command={k: get(f"cmd_{k}") for k in COMMANDS},
+        offset_given=offset_given,
     )
 
 
@@ -144,16 +148,38 @@ def coupling_phase(trials: Iterable[Trial], coupling: Coupling) -> float | None:
     return float(np.angle(np.mean(np.exp(1j * angle))) * coupling.pitch / (2 * np.pi))
 
 
+def _strays(trial: Trial, coupling: Coupling) -> bool:
+    """Whether a recording's own phase is more than a tenth of a pitch off the common one."""
+    own = coupling_phase([trial], coupling)
+    if own is None or trial.phase is None:
+        return False
+    off = (own - trial.phase + coupling.pitch / 2) % coupling.pitch - coupling.pitch / 2
+    return bool(abs(off) > 0.1 * coupling.pitch)
+
+
 def load_trials(paths: Iterable[str | Path], task: Task) -> list[Trial]:
+    """A folder is what was recorded with one calibration: where the thread starts are in the
+    marked frames is found for every folder by itself."""
+    paths = [Path(p) for p in paths]
     trials = [load_trial(p, task) for p in paths]
     if not trials:
         raise ValueError("no recordings")
     if off := [t.name for t in trials if abs(t.hz - task.windows.hz) > 0.01 * task.windows.hz]:
         raise ValueError(f"{off}: not at windows.hz = {task.windows.hz}")
     if task.coupling.kind == "helix":
-        phase = coupling_phase(trials, task.coupling)
-        for trial in trials:
-            trial.phase = phase
+        folders: dict[Path, list[Trial]] = {}
+        for path, trial in zip(paths, trials, strict=True):
+            folders.setdefault(path.parent.resolve(), []).append(trial)
+        for folder, some in folders.items():
+            phase = coupling_phase(some, task.coupling)
+            for trial in some:
+                trial.phase = phase
+            if off := [t.name for t in some if _strays(t, task.coupling)]:
+                warnings.warn(
+                    f"{folder}: the thread starts of {off} are elsewhere than in the others, "
+                    "recorded with another calibration? One folder for each",
+                    stacklevel=2,
+                )
     return trials
 
 

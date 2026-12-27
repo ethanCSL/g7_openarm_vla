@@ -1,0 +1,10 @@
+# The contact model of the M16 nut on a bolt that a fixture holds.
+task = "../real2sim/m16_nut.toml"
+holder = "fixture"
+
+[simulate]
+seconds = 12.0
+
+[simulate.correction]
+size = [5.0, 5.0, 5.0, 4.0, 4.0, 0.0]     # mm, deg; J5 needs all of its range for the turning
+rate = [25.0, 25.0, 25.0, 15.0, 15.0, 0.0]

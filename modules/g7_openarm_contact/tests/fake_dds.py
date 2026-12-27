@@ -33,6 +33,7 @@ def play(path: str, robot_domain: int, opti_domain: int, seconds: float) -> None
     from unitree_sdk2py.idl.std_msgs.msg.dds_ import Header_
 
     from g7_openarm_config.config import Topics
+    from g7_openarm_idl import Odom, Odom_default, Target, array_to_pose
     from g7_openarm_optitrack.stream import _domain_xml
     from g7_openarm_utils import ChannelFactoryInitialize, build_pub
     from g7_openarm_utils.layout.control_layout import ARM_JOINT, Joint, low_idx
@@ -44,6 +45,8 @@ def play(path: str, robot_domain: int, opti_domain: int, seconds: float) -> None
     ChannelFactoryInitialize(robot_domain, "lo")
     state_pub = build_pub(Topics.lowstate, HGLowState_)
     cmd_pub = build_pub(Topics.lowcmd, HGLowCmd_)
+    target_pub = build_pub(Topics.wbctarget, Target)
+    odom_pub = build_pub(Topics.odom, Odom)
     domain = Domain(opti_domain, _domain_xml("lo"))  # noqa: F841 (keeps it open)
     participant = DomainParticipant(opti_domain)
     qos = Qos(Policy.Reliability.BestEffort, Policy.History.KeepLast(16))
@@ -79,6 +82,16 @@ def play(path: str, robot_domain: int, opti_domain: int, seconds: float) -> None
         msg.reserve[0] = i
         cmd_pub.Write(msg)
 
+    def send_target(i: int) -> None:
+        left, right = (array_to_pose(rec.extra[f"target_{side}"][i]) for side in ("left", "right"))
+        grips = map(float, rec.extra["target_grip"][i])
+        target_pub.Write(Target(left, right, *grips, Point_(0.0, 0.0, 0.0)))
+
+    def send_odom(i: int) -> None:
+        msg, pose = Odom_default(), array_to_pose(rec.extra["odom_pose"][i])
+        msg.position, msg.quaternion = pose.position, pose.orientation
+        odom_pub.Write(msg)
+
     def send_pose(body: str, i: int) -> None:
         stamp = zero + rec.mocap[body].t[i]
         x, y, z, qw, qx, qy, qz = map(float, rec.mocap[body].pose[i])
@@ -93,6 +106,9 @@ def play(path: str, robot_domain: int, opti_domain: int, seconds: float) -> None
     if rec.state is not None:
         events += [(t, send_state, (i,)) for i, t in enumerate(rec.state.t)]
         events += [(t, send_cmd, (i,)) for i, t in enumerate(rec.cmd.t)]
+        for name, send in (("target_left", send_target), ("odom_pose", send_odom)):
+            if name in rec.extra:
+                events += [(t, send, (i,)) for i, t in enumerate(rec.cmd.t)]
     events.sort(key=lambda e: e[0])
     time.sleep(1.0)  # discovery
     zero = time.time() - events[0][0]

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from g7_openarm_contact.config import ContactConfig
-from g7_openarm_contact.recorder import TrialStreams, assemble
+from g7_openarm_contact.recorder import OPTIONAL, TrialStreams, assemble
 from g7_openarm_contact.recording import BodyTrack, RawRecording, RobotStream
 
 if TYPE_CHECKING:
@@ -32,7 +32,7 @@ LOOK_S = 0.5  # how often to look for new rigid bodies
 
 
 class Streams(TrialStreams):
-    """rt/lowstate, rt/lowcmd and every rigid body, also one that is added while this runs."""
+    """The robot's topics and every rigid body, also one that is added while this runs."""
 
     def __init__(self, opti: OptiTrackConfig, cfg: ContactConfig) -> None:
         from cyclonedds.builtin import BuiltinDataReader, BuiltinTopicDcpsPublication
@@ -53,7 +53,7 @@ class Streams(TrialStreams):
             name = topic.removeprefix(prefix)
             if topic == name or name in self.bodies.values() or not re.fullmatch(r"[\w-]+", name):
                 continue
-            taken = name in self.bodies or name in ("state", "cmd")
+            taken = name in (*self.bodies, "state", "cmd", *OPTIONAL)
             self.add_body(f"{name}_object" if taken else name, name)
 
     def objects(self) -> list[str]:

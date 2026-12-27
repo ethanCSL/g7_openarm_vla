@@ -5,6 +5,9 @@
 3. thread   nut pose in the bolt-axis frame, the bolt in what holds it, the hands' lag
 4. labels   contact mode, flags, events, outcome
 5. project  the measured pose moved to the nearest one the thread allows
+
+With an [insertion] section in the settings, steps 3 to 5 are those of insertion.py: "bolt"
+is then the standing part, "nut" the one that goes in, and "thread" the calibration of both.
 """
 
 from __future__ import annotations
@@ -20,11 +23,13 @@ from g7_openarm_optitrack import se3
 from g7_openarm_optitrack.calibration import Calibration
 from g7_openarm_optitrack.kinematics import TcpKinematics
 
-from . import sync
+from . import insertion, sync
+from . import labels as thread_labels
 from .clean import bridge, valid_frames
 from .config import ContactConfig
 from .holding import HOLDERS, follow, seen_holder
-from .labels import ENGAGED, FACE, INVALID, JAMMED, MODES, Labels, grasp_state, label, outcome
+from .insertion import InsertionCalibration
+from .labels import ENGAGED, FACE, INVALID, JAMMED, MODES, Labels, grasp_state
 from .recording import RawRecording
 from .signals import SLOW_RATE, FreeMotionModel, RobotSignals, robot_signals
 from .smoothing import local_line, runs
@@ -35,6 +40,12 @@ PLAY_S = 0.15  # half window of where in the axial play the nut sits
 PARTNERS = {
     "left": {"left": ("bolt",), "bolt": ("left",), "nut": ("right", "bolt")},
     "fixture": {"bolt": ("base",), "nut": ("right", "bolt")},
+}
+OTHER_NAMES = {
+    "moving_pose": "nut_pose",
+    "fixed_pose": "bolt_pose",
+    "moving_in_right": "nut_in_right",
+    "fixed_in_left": "bolt_in_left",
 }
 STATIC_BASELINE_S = 0.5
 END_S = 0.5
@@ -69,7 +80,7 @@ class Processed:
 
 @dataclass
 class Calibrations:
-    thread: ThreadCalibration
+    thread: ThreadCalibration | InsertionCalibration
     arms: Calibration | None = None  # g7_openarm_optitrack's calibration.json
     free: FreeMotionModel | None = None
     delay: float | None = None  # [s] of the session; None: from each recording's own motion
@@ -144,6 +155,8 @@ def process(
     rec: RawRecording, cals: Calibrations, cfg: ContactConfig, kin: TcpKinematics | None = None
 ) -> Processed:
     hz = cfg.sync.hz
+    if (cfg.insertion is not None) != isinstance(cals.thread, InsertionCalibration):
+        raise ValueError("the settings and the calibration are not of the same kind of task")
     warnings: list[str] = []
     info: dict[str, Any] = {"trial": rec.trial, "meta": rec.meta, "warnings": warnings}
 
@@ -208,7 +221,7 @@ def process(
 
     # Before contact: every lag is zero, both grippers hold what they grasped.
     near = cals.thread.touch[0] if cals.thread.touch else 0.0
-    on_axis = np.nan_to_num(np.linalg.norm(nut.lateral, axis=1)) < cfg.thread.major
+    on_axis = np.nan_to_num(np.linalg.norm(nut.lateral, axis=1)) < cfg.across
     s = np.nan_to_num(nut.s, nan=-np.inf)
     reached = np.flatnonzero(on_axis & (s > near - cfg.signals.baseline_mm))
     before = np.arange(len(t)) < (reached[0] if len(reached) else len(t))
@@ -244,10 +257,11 @@ def process(
     torque = cals.free.residual(state) if state and cals.free is not None else None
 
     # 4. Labels.
-    labels = label(
+    kind = insertion if cfg.insertion is not None else thread_labels
+    labels = kind.label(
         t, nut, both, T_hand, T_nut_axis, around[:, 1], hold, robot, torque, cals.thread, cfg
     )
-    info |= outcome(t, nut, labels, T_hand, T_nut_axis, hold, cfg)
+    info |= kind.outcome(t, nut, labels, T_hand, T_nut_axis, hold, cfg)
     info["tracked_at_end"] = {
         body: bool(np.any(valid[body][-int(END_S * hz) :])) for body in ("bolt", "nut")
     }
@@ -262,7 +276,10 @@ def process(
     }
 
     # 5. The pose the thread allows.
-    fitted = project(nut, labels, cals.thread, cfg)
+    if isinstance(cals.thread, InsertionCalibration):
+        fitted = insertion.project(nut, labels, cals.thread, cfg)
+    else:
+        fitted = project(nut, labels, cals.thread, cfg)
     moved = np.abs(fitted.s - labels.s)[(labels.mode == ENGAGED) & np.isfinite(fitted.s)]
     info["projection_mm"] = float(np.sqrt(np.mean(moved**2))) if len(moved) else None
 
@@ -293,7 +310,7 @@ def process(
         "lead_ratio": labels.lead_ratio,
         "lead_ratio_std": labels.lead_ratio_std,
         "helix_error": labels.helix_error,
-    }
+    } | labels.extra
     if robot is not None and cals.arms is not None:
         data |= {"press": robot.press, "windup": robot.windup, "yield": robot.yielded}
         to_base = se3.inv(
@@ -310,6 +327,12 @@ def process(
                 data[name] = _poses(se3.inv(hand) @ part)
             else:
                 data[name] = np.full((len(t), 7), np.nan)
+    if cfg.insertion is not None:  # also under the names real2sim uses for parts of any kind
+        for name, same in OTHER_NAMES.items():
+            if same in data:
+                data[name] = data[same]
+        # The frames sit at the leading face and at the face it goes in at.
+        info |= {"kind": insertion.KIND, "fixed_held_by": held_by, "mark_offset_mm": 0.0}
     if torque is not None:
         data["torque_residual"] = torque
     if state:

@@ -1,0 +1,43 @@
+[project]
+name = "g7-openarm-policy"
+version = "0.1.0"
+description = "Demonstrations to LeRobot datasets, GR00T fine-tuning, and the learned policy on the robot"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "g7-openarm-config",
+    "g7-openarm-contact",
+    "g7-openarm-hommi",
+    "g7-openarm-idl",
+    "g7-openarm-monitor",
+    "g7-openarm-mujoco",
+    "g7-openarm-optitrack",
+    "g7-openarm-utils",
+    "msgpack",
+    "numpy",
+    "opencv-python",
+    "pyarrow",
+    "pyzmq",
+    "unitree-sdk2py",
+]
+
+[tool.uv.sources]
+g7-openarm-config = { workspace = true }
+g7-openarm-contact = { workspace = true }
+g7-openarm-hommi = { workspace = true }
+g7-openarm-idl = { workspace = true }
+g7-openarm-monitor = { workspace = true }
+g7-openarm-mujoco = { workspace = true }
+g7-openarm-optitrack = { workspace = true }
+g7-openarm-utils = { workspace = true }
+unitree-sdk2py = { path = "../../third_party/unitree_sdk2_python", editable = true }
+
+[project.scripts]
+g7-policy = "g7_openarm_policy.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/g7_openarm_policy"]

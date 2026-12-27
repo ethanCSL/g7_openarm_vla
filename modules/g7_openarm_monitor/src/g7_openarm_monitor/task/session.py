@@ -29,6 +29,7 @@ from .settings import SessionSettings
 IDLE, STARTING, RECORDING, SAVING, RESET = "idle", "starting", "recording", "saving", "reset"
 ANSWER_S = 5.0  # the recorder says within this what became of a command
 MISSING_S = 3.0  # what a trial needs has this long to turn up
+NO_PICTURE_S = 0.5  # a hole this long in a video is a problem of the trial
 AGAIN_S = 0.7  # the recorder tells what it does twice a second
 FILMED_S = 15.0
 SAVE_S = 60.0  # ... and has packed and checked a recording within this
@@ -157,6 +158,8 @@ class Session:
         self._finish = self._throw_away = False
         self._filming = False
         self._snaps: list[dict[str, Any]] = []
+        self._mode: str | None = None  # of the arms, None where the page did not start them
+        self._followed, self._stopped = False, dict[str, str]()
 
     # --------------------------------------------------------------- the page
 
@@ -275,13 +278,16 @@ class Session:
         snap: dict[str, Any],
         hello: Callable[[], dict[str, Any]],
         cameras: dict[str, Any] | None = None,
+        arms: dict[str, str] | None = None,
     ) -> None:
-        """Called with every report of the monitor. ``cameras``: cameras.read_status()."""
+        """Called with every report of the monitor. ``cameras``: cameras.read_status().
+        ``arms``: what the arms' controller says of itself, where the page started it."""
         recorder, waited = snap["recorder"], self._clock() - self._since
         if self.phase == STARTING:
             if recorder and recorder["state"] == "recording" and recorder["trial"] == self._trial:
                 self._filming = self._tell_cameras(f"start {self._trial}")
                 self._snaps = []
+                self._mode, self._followed, self._stopped = None, False, {}
                 self._to(RECORDING)
                 if self._finish:
                     self._stop()
@@ -295,6 +301,7 @@ class Session:
                 self._abandon("silent")
         if self.phase == RECORDING:
             self._snaps.append(snap)
+            self._watch_arms(arms)
             if recorder is None or recorder["state"] == "ready":
                 # It ended by itself, or was ended in its terminal.
                 self._tell_cameras("stop")
@@ -313,6 +320,19 @@ class Session:
         elif self.phase == RESET and not self.paused and self._remaining() <= 0.0:
             self._start()
 
+    def _watch_arms(self, arms: dict[str, str] | None) -> None:
+        """Arms that stop following stand still, and nothing in the recording says why."""
+        if arms is None:
+            return
+        self._mode = arms["mode"]
+        at = f"at {self._clock() - self._since:.0f} s"
+        if arms["mode"] == "TRACKING":
+            self._followed = True
+            if arms["ready"] != "ready":
+                self._stopped.setdefault("source", f"{arms['source']} sent nothing {at}")
+        elif self._followed:
+            self._stopped.setdefault("arms", f"the arms stopped following {at} ({arms['stop']})")
+
     def _saved(self, last: dict, hello: dict[str, Any], cameras: dict[str, Any] | None) -> None:
         if not last["file"]:
             self._abandon("empty", checks=last["checks"])
@@ -320,11 +340,19 @@ class Session:
         filmed = (cameras or {}).get("last") or {}
         videos = filmed.get("videos", {}) if filmed.get("trial") == self._trial else {}
         problems = [c.removeprefix("WARNING ") for c in last["checks"] if c.startswith("WARNING")]
+        problems += self._stopped.values()
+        if self._mode is not None and not self._followed:
+            problems.append(f"the arms never followed ({self._mode})")
         for name, video in videos.items():
             if video["error"]:
                 problems.append(f"{name} camera: {video['error']}")
             elif video["dropped"]:
                 problems.append(f"{name} camera: {video['dropped']} frames dropped")
+            if video.get("gap", 0.0) > NO_PICTURE_S:
+                problems.append(f"{name} camera: no picture for {video['gap']} s")
+        if filmed.get("trial") == self._trial:
+            for name, why in filmed.get("missing", {}).items():
+                problems.append(f"{name} camera: not recorded, {why}")
         trial = {
             "trial": self._trial,
             "at": round(time.time(), 1),

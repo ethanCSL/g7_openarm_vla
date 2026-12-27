@@ -75,7 +75,8 @@ targets and reports `WAITING` until fresh commands reach lowlevel.
 
 `help` lists available sources. `source mujoco` uses the draggable targets;
 `source vr` waits for the Quest; `source hommi` loads the model and cameras
-(or the simulation inputs). Every source change enters hold. Check `status`
+(or the simulation inputs); `source policy` connects to a GR00T server (see
+[Learned policy](#learned-policy-gr00t)). Every source change enters hold. Check `status`
 for readiness or the cause of a loading failure, then use `wbc start`.
 HoMMI requires both arms and a local hardware interface for real deployment.
 VR and HoMMI launchers preselect their respective sources. In base-only mode
@@ -273,6 +274,20 @@ searches for the friction, stiffness and clearance that make the replays match. 
 is a file in `real2sim/`; see
 [`modules/g7_openarm_real2sim/README.md`](modules/g7_openarm_real2sim/README.md).
 
+`scripts/contact_model.py` turns that identified simulation into a small network that says, in a
+few milliseconds and without OptiTrack, how the two parts touch and what they do in the next
+100 ms under given commands, for a policy or a planner. It never talks to the robot; see
+[`modules/g7_openarm_dynamics/README.md`](modules/g7_openarm_dynamics/README.md).
+
+### First thing in the lab
+
+`scripts/lab_check.py` looks at the settings, the network, the cameras, the disk and the
+calibrations of this computer and says what to do about what is wrong. It sends nothing to the
+arms. `scripts/rehearsal.py` plays a whole day in the lab with pretended motors, OptiTrack,
+Quest and cameras and the real programs, without any hardware; see
+[`modules/g7_openarm_monitor/README.md`](modules/g7_openarm_monitor/README.md) and
+[`modules/g7_openarm_rehearsal/README.md`](modules/g7_openarm_rehearsal/README.md).
+
 ### Operator console
 
 `scripts/task_monitor.py console` is a browser page for collecting data of any task: it
@@ -282,6 +297,22 @@ every rigid body that the OptiTrack driver publishes, and the arms. Its panels c
 and resized. It is not a safety device. `live` only watches. Without a robot, open the page
 that `uv run scripts/task_monitor.py demo --out demo.html` writes; see
 [`modules/g7_openarm_monitor/README.md`](modules/g7_openarm_monitor/README.md).
+
+### Learned policy (GR00T)
+
+`scripts/policy.py` turns the console's recordings into a LeRobot dataset and compares a
+running GR00T server with held-out demonstrations. `source policy` in the operator console
+then lets that server move the hands in place of the Quest; its settings are in `policy.toml`.
+Fine-tuning runs in GR00T's own environment. Only tried in simulation so far; see
+[`modules/g7_openarm_policy/README.md`](modules/g7_openarm_policy/README.md).
+
+### Residual correction
+
+`scripts/residual_rl.py` trains a small bounded correction on top of a policy that stays as it
+is, for the last millimetres of an assembly: in simulation first, then with a few runs of the
+robot. `residual ...` in the operator console puts it between the selected source and the WBC and
+starts in shadow mode, where nothing changes yet. Only tried in simulation so far; see
+[`modules/g7_openarm_residual_rl/README.md`](modules/g7_openarm_residual_rl/README.md).
 
 ## HoMMI deployment
 

@@ -43,7 +43,6 @@ import json
 import signal
 import sys
 import time
-import tomllib
 from itertools import pairwise
 from pathlib import Path
 
@@ -498,41 +497,21 @@ def _concat(recs):
     return TorqueRecording(t=np.concatenate(parts), **fields)
 
 
-def _hardware_config() -> tuple[Path | None, dict]:
-    from g7_openarm_config.loader import find_config_path
-
-    try:
-        path = find_config_path()
-        with path.open("rb") as file:
-            return path, tomllib.load(file).get("hardware", {})
-    except Exception:
-        return None, {}
-
-
 def _print_hardware_offsets(fits) -> dict:
     from g7_openarm_optitrack.gravity import hardware_offsets
+    from g7_openarm_optitrack.hardware import config_lines, this_config
 
-    path, hardware = _hardware_config()
+    path, hardware = this_config()
     rows = hardware_offsets(fits, hardware)
-    if not rows:
-        print("\n(no [hardware] arm directions in config.toml: no change for the robot printed)")
-        return {}
-    print(
-        "\n-- for the hardware interface (Thor's config.toml, [hardware]):\n"
-        "   <arm>_arm_offset[i] += <arm>_arm_direction[i] * offset_i   [rad]\n"
-        f"   directions and the old values below are this computer's ({path});\n"
-        "   if Thor's offsets differ, add the change there instead. Not applied."
-    )
-    out = {}
-    for arm, row in rows.items():
-        print(f"  {arm}: change " + "[" + ", ".join(f"{v:+.4f}" for v in row["change"]) + " ]")
-        print(f"  {arm}_arm_offset = [ " + ", ".join(f"{v:.6f}" for v in row["new"]) + " ]")
-        out[arm] = {
+    print("\n" + "\n".join(config_lines(rows, path)))
+    return {
+        arm: {
             "direction_times_offset_rad": [float(v) for v in row["change"]],
             "old": row["old"],
             "new": row["new"],
         }
-    return out
+        for arm, row in rows.items()
+    }
 
 
 def _base_tilt(rec, tilt: tuple[float, float] | None) -> dict:

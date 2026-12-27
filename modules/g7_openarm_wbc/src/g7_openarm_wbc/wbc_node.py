@@ -67,6 +67,7 @@ class WBCNode:
         self.odom_sub      = build_sub(Topics.odom, Odom, self.odom_handler)
         self.vrjoy_sub     = build_sub(joy_topic, VRJoy, self.vrjoy_handler, self.is_vr)
         self.wbclowcmd_pub = build_pub(command_topic, TrackingCommand if generation else WBCLowCmd)
+        self.wbctarget_pub = build_pub(Topics.wbctarget, Target)
 
         self.wbclowcmd_thread = build_thread(config.hz, self.control_loop)
 
@@ -89,7 +90,8 @@ class WBCNode:
             return
         if self.hold_target is not None:
             self.target = self.hold_target.target(self.lowstate, self.odom)
-        if self.target is None:
+        target = self.target  # a newer one may arrive while this one is solved
+        if target is None:
             return
 
         body_cmd = None
@@ -110,7 +112,7 @@ class WBCNode:
         if body_cmd is not None:
             solver_base = (0.0, 0.0, 0.0) if self.hold_target is not None else body_cmd
         result = self.solver.solve_once(
-            self.lowstate, self.odom, self.target, base_velocity=solver_base,
+            self.lowstate, self.odom, target, base_velocity=solver_base,
         )
         if self.tracking_log is not None:
             self.tracking_log.write(self.solver.last_target, self.solver.last_state)
@@ -121,10 +123,11 @@ class WBCNode:
         if general_config.head_enabled:
             cmd.head = result[-2:].tolist()
             cmd.head[0] = max(-0.7, cmd.head[0])
-        cmd.left_gripper = gripper_openness(self.target.left_gripper)
-        cmd.right_gripper = gripper_openness(self.target.right_gripper)
+        cmd.left_gripper = gripper_openness(target.left_gripper)
+        cmd.right_gripper = gripper_openness(target.right_gripper)
 
         self.wbclowcmd_pub.Write(TrackingCommand(self.generation, cmd) if self.generation else cmd)
+        self.wbctarget_pub.Write(target)  # for the recorder: what a policy has to learn
 
 
 def main(is_vr=False, log_tracking=False, track_target=True, *, target_topic=Topics.target,

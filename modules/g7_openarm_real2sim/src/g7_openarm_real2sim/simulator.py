@@ -13,6 +13,8 @@ from typing import Protocol
 
 import numpy as np
 
+from .residual import Probe, Residual, Trace
+
 COMMANDS = ("q", "dq", "tau", "kp", "kd")
 
 
@@ -31,6 +33,9 @@ class Batch:
     age: np.ndarray  # (N,) [s] how long before its sample a command was sent
     lead: int  # rows of ``command`` from before the start, for a command that arrives late
     hz: float  # of the commands and of the answer
+    # (N, 6, 14) m/s and rad/s of the moving part's mating point per rad/s of every joint, held
+    # still in its hand and seen from the hand that holds the fixed part. Only a residual needs it.
+    lever: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.q)
@@ -44,7 +49,7 @@ class Batch:
         values = {
             f.name: getattr(self, f.name)[index]
             for f in fields(self)
-            if f.name not in ("command", "lead", "hz")
+            if f.name not in ("command", "lead", "hz") and getattr(self, f.name) is not None
         }
         command = {k: v[index] for k, v in self.command.items()}
         return Batch(**values, command=command, lead=self.lead, hz=self.hz)
@@ -57,6 +62,7 @@ class Motion:
     q: np.ndarray  # (N, T, 14)
     moving: np.ndarray  # (N, T, 4, 4)
     fixed: np.ndarray  # (N, T, 4, 4)
+    trace: Trace | None = None  # what a residual did
 
 
 def command_rows(
@@ -77,15 +83,37 @@ def command_rows(
 class Simulator(Protocol):
     size: int  # replays it runs at once
 
-    def run(self, batch: Batch, values: Mapping[str, np.ndarray]) -> Motion:
-        """``values``: parameter -> (N,), a value for every replay. N is at most ``size``."""
+    def run(
+        self,
+        batch: Batch,
+        values: Mapping[str, np.ndarray],
+        residual: Residual | None = None,
+        probe: Probe | None = None,
+    ) -> Motion:
+        """``values``: parameter -> (N,), a value for every replay. N is at most ``size``.
+        ``probe`` is for the residual's training only."""
         ...
 
 
-def run_all(sim: Simulator, batch: Batch, values: Mapping[str, np.ndarray]) -> Motion:
+def run_all(
+    sim: Simulator,
+    batch: Batch,
+    values: Mapping[str, np.ndarray],
+    residual: Residual | None = None,
+    probe: Probe | None = None,
+) -> Motion:
     """Any number of replays, ``sim.size`` at a time."""
     parts = []
     for start in range(0, len(batch), sim.size):
         index = np.arange(start, min(start + sim.size, len(batch)))
-        parts.append(sim.run(batch.pick(index), {k: v[index] for k, v in values.items()}))
-    return Motion(*(np.concatenate([getattr(p, f.name) for p in parts]) for f in fields(Motion)))
+        some = {k: v[index] for k, v in values.items()}
+        if residual is None:
+            parts.append(sim.run(batch.pick(index), some))
+        else:
+            tried = None if probe is None else probe.pick(index)
+            parts.append(sim.run(batch.pick(index), some, residual, tried))
+    q, moving, fixed = (
+        np.concatenate([getattr(p, name) for p in parts]) for name in ("q", "moving", "fixed")
+    )
+    traces = [p.trace for p in parts if p.trace is not None]
+    return Motion(q, moving, fixed, Trace.joined(traces) if traces else None)

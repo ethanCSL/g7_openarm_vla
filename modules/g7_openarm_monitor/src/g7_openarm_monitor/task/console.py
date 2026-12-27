@@ -162,7 +162,8 @@ class Console:
         self._bodies = [name for name in snap["streams"] if name not in ("state", "cmd")]
         with self._lock:
             try:
-                self.session.step(snap, hello, cameras.read_status(self._previews))
+                seen, arms = cameras.read_status(self._previews), self.programs.arms_now()
+                self.session.step(snap, hello, seen, arms)
             except ProgramError as e:  # the recorder went away between two trials
                 self.session.interrupted(str(e))
 

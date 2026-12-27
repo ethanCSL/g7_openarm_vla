@@ -13,12 +13,18 @@ from pathlib import Path
 from g7_openarm_config.config import Topics
 from g7_openarm_utils.layout import BASE_ENABLED, LEFT_ARM_ENABLED, RIGHT_ARM_ENABLED
 
-HELP = (
-    "status | home | pose N|next|prev | source NAME | wbc start | hold (wbc stop) | help | quit"
-)
+HELP = "status | home | pose N|next|prev | source NAME | wbc start | hold (wbc stop) | help | quit"
 POSE_HELP = (
     "pose N | pose next | pose prev: step the arms through optitrack_poses.toml "
     "(0 = initial_pos); hold stops a move at any time"
+)
+
+RESIDUAL_MODES = ("shadow", "guard", "live")  # g7_openarm_residual_rl.robot.MODES
+RESIDUAL_OUTCOMES = ("unknown", "success", "failure", "time")  # ... .finetune.OUTCOMES
+RESIDUAL_HELP = (
+    "residual SETUP.toml AXIS.json [NET.pt]: put the residual correction between the source and "
+    "the WBC (starts in shadow) | residual shadow|guard|live [SCALE 0..1] | residual off\n"
+    "residual success|failure|time: end this run and write into its log how it went"
 )
 
 KEY_HOLD_S = 0.6  # length of one `drive` pulse
@@ -91,6 +97,12 @@ class Console:
         self.posing = False  # a `pose` move is running; report when it ends
         self.provider = None
         self.wbc = None
+        # Residual correction between the source and the WBC (g7_openarm_residual_rl.node).
+        self.residual, self.residual_files = None, []
+        self.residual_mode = self.ctx.Value("i", 0)
+        self.residual_scale = self.ctx.Value("d", 0.0)
+        self.residual_outcome = self.ctx.Value("i", 0)
+        self.residual_ready = self.ctx.Event()
         self.core = []
         self.mujoco_ready = self.ctx.Event()
         self.ready = self.mujoco_ready
@@ -101,6 +113,8 @@ class Console:
             self.sources += ("keyboard",)
         if LEFT_ARM_ENABLED and RIGHT_ARM_ENABLED and not remote:
             self.sources += ("hommi",)
+        if LEFT_ARM_ENABLED and RIGHT_ARM_ENABLED:
+            self.sources += ("policy",)
 
     def spawn(self, name, module, function="main", **kwargs):
         log = self.logdir / f"{name}.log"
@@ -192,6 +206,15 @@ class Console:
                 run_number=self.run_number,
                 ready=self.ready,
             )
+        elif name == "policy":
+            self.provider = self.spawn(
+                name,
+                "g7_openarm_policy.node",
+                fake_cameras=self.sim,
+                target_topic=Topics.operator_target(self.prefix, "policy"),
+                run_number=self.run_number,
+                ready=self.ready,
+            )
         elif name in ("vr", "keyboard"):
             kwargs = dict(
                 target_topic=Topics.operator_target(self.prefix, name),
@@ -205,13 +228,86 @@ class Console:
             elif self.base_only:
                 self.provider = self.spawn(name, "real_base", "run_vr_joy", **kwargs)
             else:
-                self.provider = self.spawn(name, "g7_openarm_vr.vr_node", **kwargs)
+                self.provider = self.spawn(
+                    name,
+                    "g7_openarm_vr.vr_node",
+                    run_number=self.run_number,
+                    command_topic=Topics.operator_wbc(self.prefix),
+                    **kwargs,
+                )
+        self.start_residual()
         print(f"Selected {name}. {self.readiness()}")
 
     def readiness(self):
         if self.failure:
             return self.failure
+        if self.residual_files and not self.residual_ready.is_set():
+            return "waiting for the residual correction"
         return "ready" if self.ready.is_set() else "waiting for device/model"
+
+    def set_residual(self, words):
+        """Everything after `residual`; the arms are on hold whenever something changes."""
+        if len(words) == 1 and words[0] in RESIDUAL_OUTCOMES[1:]:
+            running = bool(self.wbc and self.residual)
+            if running:
+                self.residual_outcome.value = RESIDUAL_OUTCOMES.index(words[0])
+            self.halt("residual correction")
+            print(f"HOLD, this run: {words[0]}" if running else "no run to say that of")
+            return
+        self.halt("residual correction")
+        if words == ["off"]:
+            self.residual_files = []
+            self.start_residual()
+        elif words and words[0] in RESIDUAL_MODES:
+            scale = float(words[1]) if len(words) > 1 else self.residual_scale.value
+            if not 0.0 <= scale <= 1.0:
+                print("The scale is a share between 0 and 1")
+                return
+            if words[0] == "live" and len(self.residual_files) < 3:
+                print("live needs a network: residual SETUP.toml AXIS.json NET.pt")
+                return
+            self.residual_mode.value = RESIDUAL_MODES.index(words[0])
+            self.residual_scale.value = scale
+        elif len(words) in (2, 3):
+            if missing := [name for name in words if not Path(name).is_file()]:
+                print("No such file:", ", ".join(missing))
+                return
+            self.residual_files = words
+            self.residual_mode.value, self.residual_scale.value = 0, 0.25
+            self.start_residual()
+        elif words:
+            print(RESIDUAL_HELP)
+            return
+        print(self.residual_state())
+
+    def residual_state(self):
+        if not self.residual_files:
+            return "residual correction off"
+        mode, scale = RESIDUAL_MODES[self.residual_mode.value], self.residual_scale.value
+        return f"residual correction {mode}, scale {scale:g}: {' '.join(self.residual_files)}"
+
+    def start_residual(self):
+        _stop(self.residual)
+        self.residual = None
+        self.residual_ready = self.ctx.Event()
+        if not self.residual_files:
+            return
+        setup, axis, *net = self.residual_files
+        self.residual = self.spawn(
+            "residual",
+            "g7_openarm_residual_rl.node",
+            setup=setup,
+            axis=axis,
+            net=net[0] if net else None,
+            policy_topic=Topics.operator_target(self.prefix, self.selected),
+            target_topic=Topics.operator_target(self.prefix, "residual"),
+            mode=self.residual_mode,
+            scale=self.residual_scale,
+            run_number=self.run_number,
+            ready=self.residual_ready,
+            logs=str(self.logdir / "residual"),
+            outcome=self.residual_outcome,
+        )
 
     def check_workers(self):
         self.check_core()
@@ -226,6 +322,11 @@ class Console:
             self.provider.join()
             self.provider = None
             print(self.failure, flush=True)
+        if self.residual and not self.residual.is_alive():
+            self.halt("residual correction failed")
+            self.residual.join()
+            self.residual, self.residual_files = None, []
+            print(f"residual correction failed, see {self.logdir}/residual.log", flush=True)
         if self.posing:
             mode, reason, *_ = self.request("status")
             if mode != "POSE":
@@ -251,6 +352,9 @@ class Console:
                     print("keyboard source: drive w/s/a/d/q/e (one timed pulse)")
                 if not self.base_only:
                     print(POSE_HELP)
+                    print(RESIDUAL_HELP)
+            case ["residual", *_] if not self.base_only:
+                self.set_residual(line.split()[1:])
             case ["source", name]:
                 self.select(name)
             case ["status"]:
@@ -261,6 +365,8 @@ class Console:
                     f"WBC age={elapsed} | feedback={'fresh' if feedback else 'waiting'} | "
                     f"last stop={reason}"
                 )
+                if self.residual_files:
+                    print(self.residual_state())
             case ["hold"] | ["wbc", "stop"]:
                 self.halt()
                 print("HOLD")
@@ -277,7 +383,7 @@ class Console:
             case ["pose"] if not self.base_only:
                 print(POSE_HELP)
             case ["wbc", "start"]:
-                if self.failure or not self.ready.is_set():
+                if self.failure or self.readiness() != "ready":
                     print(self.readiness())
                 elif self.wbc:
                     print("WBC already started")
@@ -294,8 +400,10 @@ class Console:
                             is_vr=self.selected in ("vr", "keyboard"),
                             # Keyboard driving: the arms ride along with the base.
                             track_target=self.selected != "keyboard",
-                            log_tracking=not self.sim or self.selected == "hommi",
-                            target_topic=Topics.operator_target(self.prefix, self.selected),
+                            log_tracking=not self.sim or self.selected in ("hommi", "policy"),
+                            target_topic=Topics.operator_target(
+                                self.prefix, "residual" if self.residual else self.selected
+                            ),
                             joy_topic=Topics.operator_joy(self.prefix),
                             command_topic=Topics.operator_wbc(self.prefix),
                             generation=self.generation,
@@ -323,7 +431,7 @@ class Console:
                 self.halt()
         finally:
             self.run_number.value = 0
-            for p in (self.wbc, self.provider, *reversed(self.core)):
+            for p in (self.wbc, self.residual, self.provider, *reversed(self.core)):
                 _stop(p)
             if hasattr(self, "pipe"):
                 self.pipe.close()

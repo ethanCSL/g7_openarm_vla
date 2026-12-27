@@ -9,17 +9,29 @@ from unitree_sdk2py.utils.hz_sample import RecurrentThread
 
 from g7_openarm_config.config import Topics
 from g7_openarm_idl import Target, VRJoy, array_to_pose, pose_to_array
+from g7_openarm_idl.wbclowcmd import TrackingCommand
 from g7_openarm_mujoco.mujoco_node import load_hand_default_pose
-from g7_openarm_utils import ChannelFactoryInitialize
+from g7_openarm_utils import ChannelFactoryInitialize, build_sub
 
 from .config import config
 from .pose_mapping import RelativePoseMapper
+from .reference import HandReference
+from .robot_hands import RobotHands
 from .udp_receiver import JsonUdpReceiver
 from .udp_response import VRUDPResponse, trigger_to_gripper_openness
 
 
 class VRNode:
-    def __init__(self, target_topic=Topics.target, joy_topic=Topics.vrjoy) -> None:
+    def __init__(
+        self,
+        target_topic=Topics.target,
+        joy_topic=Topics.vrjoy,
+        run_number=None,
+        command_topic=None,
+        ready=None,
+    ) -> None:
+        """``run_number``, ``command_topic``: the operator console's (HandReference). ``ready``:
+        cleared while the Quest is silent."""
         self.target_publisher = ChannelPublisher(target_topic, Target)
         self.target_publisher.Init()
 
@@ -51,12 +63,27 @@ class VRNode:
             right_first_pose, self.right_origin_pose
         )
 
+        self.ready, self.run_number, self.commanded = ready, run_number, 0
+        self.reference: HandReference | None = None
+        if run_number is not None and config.start_from_hands:
+            self.robot = RobotHands()
+            self.command_sub = build_sub(command_topic, TrackingCommand, self.command_handler)
+            self.reference = HandReference(
+                (left_first_pose, right_first_pose),
+                (self.left_origin_pose, self.right_origin_pose),
+                self.robot.hands,
+                lambda text: print(text, flush=True),
+            )
+
         self.target_thread = RecurrentThread(
             name="target_thread",
             target=self.write_target,
             interval=config.interval,
         )
         self.target_thread.Start()
+
+    def command_handler(self, msg: TrackingCommand) -> None:
+        self.commanded = msg.generation
 
     def _wait_for_message(self) -> VRUDPResponse:
         while True:
@@ -81,8 +108,18 @@ class VRNode:
             return
 
         left_pose, right_pose = self._controller_poses(message)
-        left_target = self.left_pose_mapper.map(left_pose)
-        right_target = self.right_pose_mapper.map(right_pose)
+        if self.reference is None:
+            left_target = self.left_pose_mapper.map(left_pose)
+            right_target = self.right_pose_mapper.map(right_pose)
+        else:
+            run = self.run_number.value
+            left_target, right_target = self.reference.step(
+                (left_pose, right_pose),
+                self.udp_receiver.age(),
+                tracking=run != 0 and self.commanded == run,
+            )
+            if self.ready is not None and self.ready.is_set() == self.reference.silent:
+                self.ready.clear() if self.reference.silent else self.ready.set()
 
         self.target_publisher.Write(
             Target(
@@ -109,9 +146,15 @@ class VRNode:
         )
 
 
-def main(target_topic=Topics.target, joy_topic=Topics.vrjoy, ready=None) -> None:
+def main(
+    target_topic=Topics.target,
+    joy_topic=Topics.vrjoy,
+    ready=None,
+    run_number=None,
+    command_topic=None,
+) -> None:
     ChannelFactoryInitialize(config.dds.domain_id, config.dds.interface)
-    _ = VRNode(target_topic, joy_topic)
+    _ = VRNode(target_topic, joy_topic, run_number, command_topic, ready)
     if ready is not None:
         ready.set()
     while True:

@@ -141,6 +141,19 @@ low = 0.0
 high = 0.030
 initial = 0.010
 
+# The network that adds the contact force these parameters leave out, learned once they are found.
+# No more than ``limit``, and nothing at all while the parts are apart.
+[residual]
+# Only along the hole, where rubbing and snapping act. Sideways ("x", "y", "tilt_x", "tilt_y")
+# a peg on the rim is easily pushed off by a network that is still learning.
+channels = ["s"]
+limit = [15.0]     # N
+brakes = ["s"]    # more dry friction than the simulation has
+brake_limit = [20.0]  # N
+touch = 0.0       # mm depth at which peg and hole can first touch
+near = 0.5        # mm in front of that it fades in
+beside = 3.0      # mm off the axis
+
 # Only for the simulator without surfaces (--sim mujoco): the coupling as a formula.
 [mujoco]
 model = "modules/g7_openarm_mujoco/src/g7_openarm_mujoco/model/g7_openarm.xml"
@@ -150,7 +163,8 @@ axial_play = 0.0
 radial_play = 0.05
 tilt_play = 0.5
 radius = 8.0
-touch = 0.0
+touch = 2.0        # mm, both chamfers together
+face = 28.0        # mm, the radii of the hole's part and of the peg
 
 # What to rehearse: programme.Move, one after the other; [low, high] is drawn for every trial.
 [motions]

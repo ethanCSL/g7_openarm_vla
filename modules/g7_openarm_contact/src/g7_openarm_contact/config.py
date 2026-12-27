@@ -1,4 +1,8 @@
-"""contact_data.toml as typed, validated settings (mm, deg and s, as in the file)."""
+"""contact_data.toml as typed, validated settings (mm, deg and s, as in the file).
+
+A file may begin with ``include = "other.toml"`` and then only holds what differs. One with an
+[insertion] section is about parts that go straight into each other instead of a thread.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +28,26 @@ class ThreadConfig:
     def lead(self) -> float:
         """Axial feed per turn [mm]."""
         return self.pitch * self.starts
+
+
+@dataclass(frozen=True, slots=True)
+class InsertionConfig:
+    """A part (``record.nut_body``) that goes straight into another one (``record.bolt_body``)."""
+
+    depth: float
+    chamfer: float
+    seated: float
+    face_radius: float
+    origin_to_face: float
+    radial_play: float
+    tilt_play: float
+    turn_play: float
+    confirm: float
+    jam_mm: float
+    jam_free_mm: float
+    jam_sigma: float
+    stall_speed: float
+    search_speed: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +142,17 @@ class ContactConfig:
     signals: SignalConfig
     labels: LabelConfig
     windows: WindowConfig
+    insertion: InsertionConfig | None = None
+
+    @property
+    def across(self) -> float:
+        """How far off the axis [mm] the moving part can still be at the other one."""
+        return self.insertion.face_radius if self.insertion else self.thread.major
+
+    @property
+    def parts(self) -> dict[str, str]:
+        """What the recordings of the console call the two parts."""
+        return {"bolt": self.record.bolt_body, "nut": self.record.nut_body}
 
 
 _SECTIONS = {
@@ -129,7 +164,9 @@ _SECTIONS = {
     "labels": LabelConfig,
     "windows": WindowConfig,
 }
-_MAY_BE_ZERO = {"seed", "use_torque", "split"}
+_OPTIONAL = {"insertion": InsertionConfig}
+_MAY_BE_ZERO = {"seed", "use_torque", "split", "turn_play"}
+_ANY_SIGN = {"origin_to_face"}
 
 
 def _section(cls: type, name: str, data: dict[str, Any]) -> Any:
@@ -144,7 +181,7 @@ def _section(cls: type, name: str, data: dict[str, Any]) -> Any:
                 raise ValueError(f"{name}.{key} must be a non-empty string, got {value!r}")
             continue
         numbers = value if isinstance(value, tuple) else (value,)
-        if key not in _MAY_BE_ZERO and not all(v > 0 for v in numbers):
+        if key not in _MAY_BE_ZERO | _ANY_SIGN and not all(v > 0 for v in numbers):
             raise ValueError(f"{name}.{key} must be positive, got {value!r}")
     return cls(**values)
 
@@ -153,9 +190,20 @@ def from_mapping(data: dict[str, Any]) -> ContactConfig:
     missing = sorted(set(_SECTIONS) - set(data))
     if missing:
         raise ValueError(f"the contact data config lacks the sections {missing}")
-    return ContactConfig(**{n: _section(cls, n, data[n]) for n, cls in _SECTIONS.items()})
+    known = _SECTIONS | {k: v for k, v in _OPTIONAL.items() if k in data}
+    return ContactConfig(**{n: _section(cls, n, data[n]) for n, cls in known.items()})
+
+
+def _read(path: Path) -> dict[str, Any]:
+    with path.open("rb") as f:
+        data = tomllib.load(f)
+    if (base := data.pop("include", None)) is None:
+        return data
+    merged = _read(path.parent / base)
+    for name, section in data.items():
+        merged[name] = merged.get(name, {}) | section
+    return merged
 
 
 def load(path: str | Path = DEFAULT_PATH) -> ContactConfig:
-    with Path(path).open("rb") as f:
-        return from_mapping(tomllib.load(f))
+    return from_mapping(_read(Path(path)))

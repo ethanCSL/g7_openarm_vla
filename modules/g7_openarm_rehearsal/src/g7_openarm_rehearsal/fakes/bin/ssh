@@ -1,0 +1,5 @@
+#!/bin/bash
+# Stands in for ssh to Thor: runs the last argument here, with the pretended motors.
+fakes="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PYTHONPATH="$fakes"
+exec bash -c "${@: -1}"

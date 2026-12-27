@@ -1,0 +1,14 @@
+# A plug that goes into a socket, for scripts/contact_data.py --config contact_connector.toml.
+include = "contact_peg.toml"
+
+[record]
+bolt_body = "socket"
+nut_body = "plug"
+
+[insertion]
+depth = 8.0           # MEASURE: from the socket's face to where the plug stops
+origin_to_face = 30.0 # MEASURE: along the axis, from the plug's origin in Motive to its leading face
+chamfer = 0.8
+turn_play = 4.0       # a plug only goes in one way round
+seated = 0.6
+confirm = 1.5

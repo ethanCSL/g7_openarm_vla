@@ -1,0 +1,451 @@
+"""Plays the day in the lab, command by command, and checks what comes out.
+
+Every chain starts its own programs and stops them again. What it checks against is lab.toml:
+the joint errors, the base's tilt and the parts are known here, which they never are in the lab.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import sys
+import time
+import tomllib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+import numpy as np
+
+from .byhand import SECONDS, begin
+from .lab import ARMS, load, set_faults
+from .setup import MOTIVE_DOMAIN, environment, replace
+from .terminals import Failed, Page, Terminal, wait_for
+
+LAUNCH = ["ros2", "launch", "mocap_optitrack_driver", "optitrack2.launch.py"]
+SHAKEN = 85  # %, tracked: hands that shake as they press cost a trial this much and no more
+NEAR_DEG = 0.6  # a fitted joint error this close to the real one is good
+
+
+class Day:
+    def __init__(self, folder: Path, trials: int = 1) -> None:
+        self.folder, self.trials = folder.resolve(), trials
+        self.lab, self.env = load(self.folder), environment(self.folder)
+        self.controller, self.thor = self.folder / "controller", self.folder / "thor"
+        self.problems: list[str] = []
+
+    def note(self, good: bool, text: str) -> bool:
+        print(f"  {'ok ' if good else 'BAD'} {text}", flush=True)
+        if not good:
+            self.problems.append(text)
+        return good
+
+    # ------------------------------------------------------------- programs
+
+    @contextmanager
+    def terminal(self, name: str, command: list[str], at: Path | None = None, **env: str):
+        one = Terminal(name, command, at or self.controller, self.env | env)
+        try:
+            yield one
+        finally:
+            one.stop()
+
+    @contextmanager
+    def robot(self) -> Iterator[Terminal]:
+        with self.terminal("robot", ["scripts/real_robot.py"], self.thor) as one:
+            one.expect("rt/lowcmd waiting", 40)
+            yield one
+
+    @contextmanager
+    def driver(self) -> Iterator[Terminal]:
+        with self.terminal("driver", LAUNCH, ROS_DOMAIN_ID=str(MOTIVE_DOMAIN)) as one:
+            one.expect("PRETENDED|activ", 20)
+            yield one
+
+    @contextmanager
+    def arms(self) -> Iterator[Terminal]:
+        """scripts/real.py, homed: the prompt a person types `pose next` at."""
+        with self.terminal("arms", ["scripts/real.py", "--remote-hardware"]) as one:
+            one.expect(r"status \| home", 60)
+            time.sleep(2.0)
+            self.say(one, "home", "default pose reached", 60)
+            yield one
+
+    @contextmanager
+    def console(self) -> Iterator[Page]:
+        """The operator console with everything started from its page, and the Quest."""
+        with self.terminal("console", ["scripts/task_monitor.py", "console"]) as one:
+            found = one.expect(r"(http://\S+)/#key=(\S+)", 40)
+            page = Page(found[1], found[2])
+            quest = [sys.executable, "-m", "g7_openarm_rehearsal.quest"]
+            with self.terminal("quest", quest):
+                try:
+                    for program in ("robot", "mocap", "cameras"):
+                        page.must("start", program=program)
+                    streams = lambda: page.snap["streams"]  # noqa: E731
+                    names = ("state", *self.parts)
+                    good = lambda: all(  # noqa: E731
+                        streams().get(n, {}).get("level") == 0 for n in names
+                    )
+                    wait_for("the streams", 40, good)
+                    page.must("start", program="arms")
+                    wait_for("the arms", 60, lambda: self.status(page).get("ready") == "ready")
+                    yield page
+                finally:
+                    page.do("stop", program="arms")
+                    if problem := page.do("stop", program="robot"):
+                        self._end_robot(problem)
+
+    def _end_robot(self, problem: str) -> None:
+        """A robot that is left over would be a second one for the next that starts."""
+        print(f"      stopping the robot: {problem}", flush=True)
+        with suppress(OSError, ValueError):
+            os.kill(int((self.thor / "logs/console/robot.pid").read_text()), signal.SIGKILL)
+
+    @property
+    def contact(self) -> list[str]:
+        """scripts/contact_data.py with the settings of the task."""
+        file = "contact_data.toml" if self.lab.task == "bolt" else f"contact_{self.lab.task}.toml"
+        return ["scripts/contact_data.py", "--config", file]
+
+    @property
+    def parts(self) -> tuple[str, str]:
+        return self.lab.kind["fixed"], self.lab.kind["moving"]
+
+    @staticmethod
+    def status(page: Page) -> dict[str, str]:
+        return page.program("arms").get("status") or {}
+
+    def quest(self) -> dict[str, str]:
+        """What the pretended person is doing."""
+        return json.loads((self.folder / "quest.json").read_text())
+
+    def hand_over(self, page: Page) -> None:
+        """`home`, then `wbc start`, as before every trial: the elbows wander while the hands
+        work, and a trial that begins with bent wrists ends at a joint's limit. The hands go
+        apart first, by hand: `home` moves every joint straight there, through whatever is in
+        the way."""
+        wait_for("the hands apart", 30, lambda: self.quest()["phase"] == "rest")
+        page.must("arms", command="home")
+        time.sleep(1.0)
+        # The reason of the last stop stays while the arms follow: the mode tells which it is.
+        home = {"mode": "HOLD", "stop": "default pose reached"}
+        stood = lambda: home.items() <= self.status(page).items()  # noqa: E731
+        try:
+            wait_for("home", 60, stood)
+        except Failed as e:
+            raise Failed(f"{e}; the arms say: {' / '.join(page.output('arms')[-6:])}") from e
+        page.must("arms", command="wbc start")
+        wait_for("wbc", 20, lambda: self.status(page).get("mode") == "TRACKING")
+
+    def say(self, arms: Terminal, line: str, answer: str, seconds: float) -> None:
+        """Type it, then ask for the status until it says the answer."""
+        arms.say(line)
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            time.sleep(0.5)
+            seen = len(arms.lines)
+            arms.say("status")
+            time.sleep(0.3)
+            if arms.find(answer, max(seen - 1, 0)):
+                return
+        raise Failed(f"`{line}`: no {answer!r} within {seconds:.0f} s: {arms.lines[-2:]}")
+
+    def run(self, name: str, *command: str, seconds: float = 120.0) -> list[str]:
+        """A command that ends by itself. Fails when it does."""
+        one = Terminal(name, [*command], self.controller, self.env)
+        try:
+            code = one.finish(seconds)
+        finally:
+            one.stop(signal.SIGTERM)
+        if code:
+            raise Failed(f"{' '.join(command)}: code {code}: {' / '.join(one.lines[-3:])}")
+        return one.lines
+
+    def errors_left(self) -> dict[str, np.ndarray]:
+        """True minus reported joint angle [deg] with Thor's config.toml as it is now."""
+        zeros = self.folder / "zeros.json"
+        if not zeros.exists():
+            return {arm: np.degrees(self.lab.zero_error[arm]) for arm in ARMS}
+        true = json.loads(zeros.read_text())
+        hardware = tomllib.loads((self.thor / "config.toml").read_text())["hardware"]
+        out = {}
+        for arm in ARMS:
+            offset = np.array(hardware[f"{arm}_arm_offset"][:7])
+            direction = np.array(hardware[f"{arm}_arm_direction"][:7])
+            out[arm] = np.degrees(direction * (np.array(true[arm]) - offset))
+        return out
+
+    def correct(self, lines: list[str]) -> None:
+        """Type the printed <arm>_arm_offset into both computers' config.toml."""
+        for arm in ARMS:
+            name = f"{arm}_arm_offset"
+            new = next((x for x in lines if x.strip().startswith(name + " = ")), None)
+            if new is None:
+                raise Failed(f"no {name} is printed")
+            for computer in (self.thor, self.controller):
+                file = computer / "config.toml"
+                value = new.split("=", 1)[1].strip()
+                file.write_text(replace(file.read_text(), "hardware", name, value))
+
+
+def newest(folder: Path, pattern: str) -> Path:
+    found = sorted(folder.glob(pattern), key=lambda p: p.stat().st_mtime)
+    if not found:
+        raise Failed(f"no {pattern} in {folder}")
+    return found[-1]
+
+
+# ------------------------------------------------------------------- chains
+
+
+def still_poses(day: Day, count: int) -> list[str]:
+    """`optitrack.py static` while the arms go through the first poses of the list."""
+    with day.robot(), day.driver(), day.arms() as arms:
+        command = ["scripts/optitrack.py", "static", "--auto", "--no-live"]
+        with day.terminal("static", command) as static:
+            time.sleep(6.0)
+            for k in range(1, count + 1):
+                day.say(arms, "pose next", rf"reached pose {k}/", 60)
+                static.expect(rf"captured pose #{k} ", 25)
+            static.say("q")
+            static.finish(60)
+    return static.lines
+
+
+def poses(day: Day, count: int = 28) -> None:
+    """Still poses with OptiTrack: where the markers sit, and the joints' zeros."""
+    still_poses(day, count)
+    zeros(day)
+
+
+def zeros(day: Day) -> None:
+    """The joints' zeros from the newest still poses, typed into config.toml."""
+    recorded = newest(day.controller / "logs" / "optitrack", "*-static.csv")
+    before = day.errors_left()
+    solve = ["scripts/optitrack.py", "solve", str(recorded.relative_to(day.controller))]
+    lines = day.run("solve", *solve, "--joint-offsets", "--no-plots")
+    for arm in ARMS:
+        found = next(re.findall(r"J(\d) +([+-][\d.]+)", x) for x in lines if f"{arm}: J2" in x)
+        off = max(abs(float(v) - before[arm][int(j) - 1]) for j, v in found)
+        day.note(off < NEAR_DEG, f"{arm} joint zeros found, at worst {off:.2f} deg off")
+    day.correct(lines)
+    left = max(np.abs(v[1:6]).max() for v in day.errors_left().values())
+    day.note(left < NEAR_DEG, f"after typing them into config.toml: {left:.2f} deg left")
+
+
+def again(day: Day) -> None:
+    """Still poses once more with the corrected zeros: the calibration that is used."""
+    lines = still_poses(day, 12)
+    for arm in ARMS:
+        pattern = rf"\[{arm}\] 12 samples .* rms ([\d.]+) mm"
+        apart = next(float(m[1]) for x in lines if (m := re.search(pattern, x)))
+        day.note(apart < 3.0, f"{arm} hand: OptiTrack and joint angles {apart} mm apart")
+
+
+def sweep(day: Day) -> None:
+    """One joint at a time: the joints' zeros from gravity, with the tilt a level showed."""
+    tilt = [str(v) for v in day.lab.base_tilt]
+    with day.robot():
+        time.sleep(1.0)
+        command = ["scripts/joint_sweep.py", "run", "--remote-hardware", "--yes", "--tilt", *tilt]
+        lines = day.run("sweep", *command, seconds=600)
+    true = day.errors_left()
+    for line in lines:
+        if m := re.match(r"\s*(left|right)\s+J(\d)\s+([+-][\d.]+) \+-([\d.]+)", line):
+            arm, j, found, std = m[1], int(m[2]), float(m[3]), float(m[4])
+            off = abs(found - true[arm][j - 1])
+            day.note(off < max(4 * std, NEAR_DEG), f"{arm} J{j}: {off:.2f} deg off, says {std:.2f}")
+
+
+def parts(day: Day) -> None:
+    """The two parts put together by hand: their axes, and where the thread starts."""
+    first = "threaded" if day.lab.kind["kind"] == "helix" else "inserted"
+    with day.driver():
+        for what in (first, "touch"):
+            with day.terminal(what, [*day.contact, "record", what]) as one:
+                one.expect(r"Enter: start", 30)
+                time.sleep(2.0)
+                begin(day.folder, what)
+                time.sleep(0.5)  # it starts still
+                one.say("")
+                one.expect("RECORDING", 5)
+                time.sleep(SECONDS[what] - 0.5)
+                one.say("")
+                one.expect("saved", 20)
+                one.say("q")
+                one.finish(20)
+    kept = day.controller / "logs" / "contact" / "calibration"
+    recordings = [str(newest(kept, f"{what}-*.npz")) for what in (first, "touch")]
+    lines = day.run("calibrate", *day.contact, "calibrate", recordings[0], "--touch", recordings[1])
+    print("\n".join(f"      {line}" for line in lines))
+    day.note(not any("WARNING" in line for line in lines), "calibration of the parts")
+
+
+def weights(day: Day) -> None:
+    """Known weights hung on a gripper: how far it gives way per newton, and what motors say."""
+    files = []
+    with day.robot(), day.driver(), day.arms():
+        for kg in (0.0, 0.1, 0.2, 0.3, 0.5, 0.0):
+            set_faults(day.folder, {"weight": ["right", str(kg)]} if kg else {})
+            time.sleep(3.0)
+            told = ["--set", "arm=right", "--set", f"kg={kg}", "--seconds", "4"]
+            with day.terminal("weight", [*day.contact, "record", "weight", *told]) as one:
+                one.expect(r"Enter: start", 30)
+                time.sleep(1.5)
+                one.say("")
+                one.expect("saved", 20)
+                one.say("q")
+                one.finish(20)
+            files.append(str(newest(day.controller / "logs/contact/calibration", "weight-*.npz")))
+    lines = day.run(
+        "weights", *day.contact, "weights", *files, "--tilt", *map(str, day.lab.base_tilt)
+    )
+    print("\n".join(f"      {line}" for line in lines))
+    told = next(float(m[1]) for x in lines if (m := re.search(r"torques give (\d+)%", x)))
+    day.note(abs(told - 100) < 15, f"the motors tell {told:.0f}% of the weight")
+
+
+def trials(day: Day) -> None:
+    """The console from its page: arms homed, handed to the Quest, and trials recorded."""
+    recordings = day.controller / "logs" / "recordings"
+    with day.console() as page:
+        day.hand_over(page)
+        begun = time.time()
+        settings = {
+            "task": f"rehearse {day.lab.task}",
+            "trials": day.trials,
+            "trial_s": 90,
+            "reset_s": 60,
+        }
+        page.must("begin", settings=settings)
+        until = time.monotonic() + 130 * day.trials
+        session = lambda: page.console["session"]  # noqa: E731
+        while time.monotonic() < until:
+            time.sleep(0.2)
+            if session()["phase"] == "idle" and session()["done"] >= day.trials:
+                break
+            if session()["phase"] == "reset":
+                day.hand_over(page)
+                page.must("next")
+                wait_for("the next trial", 20, lambda: session()["phase"] == "recording")
+            if session()["phase"] == "recording" and day.quest()["phase"] == "done":
+                page.do("next")
+                time.sleep(1.0)
+        day.note(session()["done"] >= day.trials, f"{session()['done']} trials recorded")
+        for trial in page.console["trials"][-day.trials :]:
+            for problem in trial.get("problems") or []:
+                text = f"{trial.get('trial')}: {problem}"
+                if (seen := re.search(r"tracked (\d+)%", problem)) and int(seen[1]) >= SHAKEN:
+                    print(f"      {text} (frames in which the pressed hands shake)", flush=True)
+                else:
+                    day.note(False, text)
+    new = [p for p in recordings.glob("*.npz") if p.stat().st_mtime > begun]
+    day.note(len(new) == day.trials, f"{len(new)} files in {recordings}")
+
+
+def data(day: Day) -> None:
+    """The recordings to labelled trials and training data."""
+    raw = sorted((day.controller / "logs" / "recordings").glob("*.npz"))
+    if not raw:
+        raise Failed("nothing recorded yet: run `trials` first")
+    lines = day.run("process", *day.contact, "process", *map(str, raw), "--plots", seconds=300)
+    print("\n".join(f"      {line}" for line in lines))
+    done = sum(" success " in line for line in lines)
+    # A hand that shakes as it lets go can pull the part out again, and then it is no success.
+    day.note(2 * done >= len(raw) > 0, f"{done} of {len(raw)} trials labelled a success")
+    lines = day.run("dataset", *day.contact, "dataset")
+    print("\n".join(f"      {line}" for line in lines))
+
+
+def broken(day: Day) -> list[tuple[str, dict[str, list[str]], str]]:
+    """What breaks in the middle of a trial, and what the trial must say of it."""
+    return [
+        ("nothing", {}, ""),
+        ("a rigid body hidden", {"untracked": [day.parts[1]]}, day.parts[1]),
+        ("a camera unplugged", {"camera": [day.lab.cameras[1]]}, "camera"),
+        ("the Quest silent", {"quest": ["on"]}, "sent nothing"),
+        ("Thor silent", {"robot": ["on"]}, "arms stopped"),
+    ]
+
+
+def faults(day: Day) -> None:
+    """What can go wrong while recording: the trial must say so, and the next one work."""
+    session = lambda: page.console["session"]  # noqa: E731
+    settings = {"task": "rehearse faults", "trials": 1, "trial_s": 14, "reset_s": 3}
+
+    def one(fault: dict[str, list[str]]) -> list[str]:
+        """A short trial with something broken from its 5th to its 8th second."""
+        kept = len(page.console["trials"])
+        page.must("begin", settings=settings)
+        wait_for("recording", 30, lambda: session()["phase"] == "recording")
+        time.sleep(5.0)
+        set_faults(day.folder, fault)
+        time.sleep(3.0)
+        alerts = [a["code"] for a in page.snap["alerts"]]
+        set_faults(day.folder, {})
+        wait_for("the trial's end", 40, lambda: session()["phase"] == "idle")
+        print(f"      the page meanwhile: {', '.join(alerts) or 'nothing'}")
+        if len(page.console["trials"]) == kept:
+            raise Failed(f"no trial was kept: {session()['message']}")
+        # Rates are this computer's fault, not the program's.
+        said = page.console["trials"][-1].get("problems") or []
+        return [text for text in said if " Hz" not in text]
+
+    with day.console() as page:
+        for name, fault, words in broken(day):
+            day.hand_over(page)
+            said = one(fault)
+            day.note(
+                any(words in text for text in said) if words else not said,
+                f"{name}: the trial says {said or 'nothing'}",
+            )
+        day.hand_over(page)
+        # Hidden from the start: refused, by name, and it goes on once the body is seen.
+        for kind in ("untracked", "unlisted"):
+            set_faults(day.folder, {kind: [day.parts[1]]})
+            time.sleep(4.0)
+            page.do("begin", settings=settings)
+            wait_for("the refusal", 40, lambda: session()["phase"] == "reset")
+            message = session()["message"] or {}
+            named = day.parts[1] in (message.get("missing") or {})
+            day.note(named, f"{kind} {day.parts[1]} at the start: {message}")
+            set_faults(day.folder, {})
+            time.sleep(3.0)
+            page.must("next")
+            wait_for("recording", 30, lambda: session()["phase"] == "recording")
+            page.must("finish")
+            wait_for("the trial's end", 40, lambda: session()["phase"] == "idle")
+            day.note(True, "mended: it records again")
+
+
+CHAINS: dict[str, Callable[[Day], None]] = {
+    "poses": poses,
+    "again": again,
+    "sweep": sweep,
+    "parts": parts,
+    "weights": weights,
+    "trials": trials,
+    "data": data,
+    "faults": faults,
+}
+
+
+def run(folder: Path, names: list[str], trials: int) -> int:
+    day = Day(folder, trials)
+    set_faults(day.folder, {})
+    for name in names or CHAINS:
+        chain = CHAINS[name]
+        print(f"{name}: {(chain.__doc__ or '').splitlines()[0]}", flush=True)
+        begun = time.monotonic()
+        try:
+            chain(day)
+        except Failed as e:
+            day.note(False, str(e))
+        finally:
+            set_faults(day.folder, {})
+        print(f"  {time.monotonic() - begun:.0f} s", flush=True)
+    print("\n".join(["", *(day.problems or ["everything did what the instructions say"])]))
+    return 1 if day.problems else 0

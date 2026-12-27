@@ -1,0 +1,18 @@
+# The M16 nut again, with the bolt in the left hand: the left arm gives way too. In the simulation
+# the bolt cannot slip in the left hand's pads.
+include = "nut.toml"
+task = "../real2sim/m16_nut_left.toml"
+holder = "hand"
+
+[goal]
+seconds = 20.0
+
+[errors]
+axis = [1.5, 1.0]     # the bolt sits in the hand a little differently every time
+place = [2.0, 1.5]    # and the hand is taught once
+
+# Both arms with the bolt's tip in the nut's mouth and the right wrist in the middle of its turn,
+# from ~/g7_openarm_isaac/m16_thread/dual/plan_dual.npz on csl.
+[pose]
+moving = [-0.31998, 0.61451, -0.37806, -2.17218, 0.00064, 0.00126, 0.0]
+other = [1.09695, 0.65146, 0.81037, -1.04446, 0.9892, 0.5109, 1.42569]

@@ -325,8 +325,10 @@ def test_over_dds_it_shows_the_robot_and_has_no_way_to_command_it(tmp_path, made
     try:
         lines = iter(watch.stdout.readline, "")
         port = next(int(m[1]) for x in lines if (m := re.search(r"localhost:(\d+)/", x)))
-        reads = endpoints(robot_side, "readers", 10.0, {"rt/lowstate", "rt/lowcmd"})
-        assert {"rt/lowstate", "rt/lowcmd"} == {name for name, _ in reads}
+        robot_sends = {"rt/lowstate", "rt/lowcmd", "rt/wbctarget", "rt/odom"}
+        listens = {*robot_sends, "rt/policytarget"}
+        reads = endpoints(robot_side, "readers", 10.0, listens)
+        assert listens == {name for name, _ in reads}
         roles = ("base_link", "openarm_left", "openarm_right")
         poses = {f"rt/pose_stamped/{b}" for b in roles}
         assert poses == {name for name, _ in endpoints(opti_side, "readers", 10.0, poses)}
@@ -347,7 +349,7 @@ def test_over_dds_it_shows_the_robot_and_has_no_way_to_command_it(tmp_path, made
         # The monitor's subscriptions and the fake robot's publishers are both seen here, so
         # a publisher of the monitor would be as well.
         poses |= {f"rt/pose_stamped/object_{i}" for i in (1, 2)}
-        assert {"rt/lowstate", "rt/lowcmd"} | poses == {name for name, _ in writes}
+        assert robot_sends | poses == {name for name, _ in writes}
         assert not watchers & {who for _, who in writes}
     finally:
         watch.terminate()

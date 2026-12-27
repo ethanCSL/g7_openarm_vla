@@ -35,6 +35,7 @@ from .calibration import (
     solve,
 )
 from .dataset import DEFAULT_CALIBRATION, CsvLog, Recording, latest, load, new_path
+from .hardware import config_lines, config_offsets, this_config
 from .kinematics import ARMS
 
 MAX_SOLVE_SAMPLES = 600  # dynamic recordings are thinned to this many samples before a fit
@@ -461,6 +462,11 @@ def _still_part(path: Path) -> tuple[Recording, np.ndarray]:
     return rec.take(still), labels[still]
 
 
+APPLIED_ONCE = """\
+   This calibration corrects recordings made before that change. After it, record `static`
+   again and `solve` without --joint-offsets, or the offsets count twice."""
+
+
 def cmd_solve(args: argparse.Namespace) -> None:
     _offline_backend(args.show)
     still_paths = args.still_from or []
@@ -489,6 +495,10 @@ def cmd_solve(args: argparse.Namespace) -> None:
     print(
         f"calibration saved: {out}" + ("" if args.no_default else f" (and {DEFAULT_CALIBRATION})")
     )
+    if offset_joints:
+        path, hardware = this_config()
+        rows = config_offsets({arm: cal.offsets(arm) for arm in cal.arms}, hardware)
+        print("\n".join(["", *config_lines(rows, path), APPLIED_ONCE, ""]))
     for path in [*paths, *still_paths]:
         out_base = args.plot_dir / path.stem if args.plot_dir else None
         _report(load(path), cal, show=args.show, out=out_base, plots=not args.no_plots)

@@ -138,7 +138,7 @@ def _encoder(path: Path, size: tuple[int, int], fps: int) -> Callable[[np.ndarra
     if ffmpeg := shutil.which("ffmpeg"):
         form = f"-f rawvideo -pix_fmt bgr24 -s {size[0]}x{size[1]} -r {fps} -i -".split()
         # A key frame a second: training reads single frames, not whole videos.
-        code = f"-c:v libx264 -preset veryfast -crf 18 -g {fps} -pix_fmt yuv420p".split()
+        code = f"-c:v libx264 -preset veryfast -crf 18 -g {fps} -pix_fmt yuv420p -threads 2".split()
         process = subprocess.Popen(
             [ffmpeg, "-loglevel", "error", "-y", *form, "-an", *code, str(path)],
             stdin=subprocess.PIPE,
@@ -175,6 +175,7 @@ class Video:
     def __init__(self, path: Path, size: tuple[int, int], fps: int) -> None:
         self.path, self.frames, self.dropped, self.error = path, 0, 0, ""
         self.start: float | None = None  # when the first frame arrived
+        self.gap, self._newest = 0.0, time.time()  # s, the longest time without a picture
         self._queue: queue.Queue[tuple[np.ndarray, float, float | None] | None]
         self._queue = queue.Queue(WAITING)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -182,11 +183,15 @@ class Video:
         self._thread.start()
 
     def add(self, image: np.ndarray, arrived: float, taken: float | None) -> None:
+        self._waited(arrived)
         try:
             self._queue.put_nowait((image, arrived, taken))
             self.start = self.start or arrived
         except queue.Full:
             self.dropped += 1
+
+    def _waited(self, now: float) -> None:
+        self.gap, self._newest = max(self.gap, now - self._newest), now
 
     def _write(self, size: tuple[int, int], fps: int) -> None:
         try:
@@ -206,6 +211,7 @@ class Video:
                 pass
 
     def finish(self) -> dict[str, Any]:
+        self._waited(time.time())
         self._queue.put(None)
         self._thread.join(40.0)
         return {
@@ -213,6 +219,7 @@ class Video:
             "dropped": self.dropped,
             "start": self.start,
             "error": self.error,
+            "gap": round(self.gap, 1),
         }
 
 
@@ -314,6 +321,7 @@ class Cameras:
         self.stations, self._out, self._previews = stations, out, previews
         self._trial: str | None = None
         self._last: dict[str, Any] | None = None
+        self._missing: dict[str, str] = {}  # cameras without a picture as the trial began
         previews.mkdir(mode=0o700, parents=True, exist_ok=True)
         if previews.stat().st_uid != os.getuid():
             raise SystemExit(f"{previews} belongs to somebody else")
@@ -324,9 +332,10 @@ class Cameras:
         if not re.fullmatch(r"[\w-]{1,80}", trial):
             raise ValueError(f"not a name for a recording: {trial!r}")
         self.stop()
-        self._trial, folder = trial, self._out / trial
+        self._trial, folder, self._missing = trial, self._out / trial, {}
         for station in self.stations:
             if problem := station.start(folder):
+                self._missing[station.name] = problem
                 print(f"{station.name}: not recorded, {problem}")
         print(f"recording {folder}")
 
@@ -335,7 +344,7 @@ class Cameras:
             return
         trial, self._trial = self._trial, None
         done = {s.name: v for s in self.stations if (v := s.finish())}
-        self._last = {"trial": trial, "videos": done}
+        self._last = {"trial": trial, "videos": done, "missing": self._missing}
         for name, video in done.items():
             more = f", {video['dropped']} dropped" if video["dropped"] else ""
             print(f"{trial} {name}: {video['frames']} frames{more} {video['error']}")

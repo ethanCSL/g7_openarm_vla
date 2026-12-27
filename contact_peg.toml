@@ -1,0 +1,24 @@
+# A peg that goes into a hole, for scripts/contact_data.py --config contact_peg.toml.
+# Copy this file for another pair of parts; contact_connector.toml is one with a plug.
+include = "contact_data.toml"
+
+[record]
+# Motive's names. In the results the standing part is always called bolt, the moving one nut.
+bolt_body = "hole"
+nut_body = "peg"
+
+[insertion]
+depth = 20.0          # MEASURE: from the face it goes in at to where it stops, with a caliper
+origin_to_face = 40.0 # MEASURE: along the axis, from the peg's origin in Motive to its leading face
+chamfer = 1.5         # both chamfers together: how far it sinks in before it is guided
+face_radius = 14.0    # further beside the hole than this it does not touch the face
+radial_play = 0.3     # play in the hole and the error of OptiTrack
+tilt_play = 1.0
+turn_play = 0.0       # 0: round, may turn any way
+seated = 1.0          # this near the bottom counts as all the way in
+confirm = 3.0         # this deep past the chamfer it is in the hole for certain
+jam_mm = 10.0         # each hand lags this far behind its command along the axis: pushed hard
+jam_free_mm = 8.0     # ... enough once the free-motion model has taken the joints' friction off
+jam_sigma = 3.0
+stall_speed = 1.0     # mm/s, slower than this is standing still
+search_speed = 3.0    # mm/s, sliding about on the face

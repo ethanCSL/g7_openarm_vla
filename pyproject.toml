@@ -7,6 +7,7 @@ requires-python = "==3.12.*"
 dependencies = [
     "g7-openarm-config",
     "g7-openarm-contact",
+    "g7-openarm-dynamics",
     "g7-openarm-hardware",
     "g7-openarm-hommi",
     "g7-openarm-idl",
@@ -16,7 +17,10 @@ dependencies = [
     "g7-openarm-natnet",
     "g7-openarm-optitrack",
     "g7-openarm-pinnzoo",
+    "g7-openarm-policy",
     "g7-openarm-real2sim",
+    "g7-openarm-rehearsal",
+    "g7-openarm-residual-rl",
     "g7-openarm-state-estimator",
     "g7-openarm-sysid",
     "g7-openarm-utils",
@@ -28,6 +32,7 @@ dependencies = [
 members = [
     "modules/g7_openarm_config",
     "modules/g7_openarm_contact",
+    "modules/g7_openarm_dynamics",
     "modules/g7_openarm_hardware",
     "modules/g7_openarm_hommi",
     "modules/g7_openarm_idl",
@@ -37,7 +42,10 @@ members = [
     "modules/g7_openarm_natnet",
     "modules/g7_openarm_optitrack",
     "modules/g7_openarm_pinnzoo",
+    "modules/g7_openarm_policy",
     "modules/g7_openarm_real2sim",
+    "modules/g7_openarm_rehearsal",
+    "modules/g7_openarm_residual_rl",
     "modules/g7_openarm_state_estimator",
     "modules/g7_openarm_sysid",
     "modules/g7_openarm_utils",
@@ -48,6 +56,7 @@ members = [
 [tool.uv.sources]
 g7-openarm-config = { workspace = true }
 g7-openarm-contact = { workspace = true }
+g7-openarm-dynamics = { workspace = true }
 g7-openarm-hardware = { workspace = true }
 g7-openarm-hommi = { workspace = true }
 g7-openarm-idl = { workspace = true }
@@ -57,7 +66,10 @@ g7-openarm-mujoco = { workspace = true }
 g7-openarm-natnet = { workspace = true }
 g7-openarm-optitrack = { workspace = true }
 g7-openarm-pinnzoo = { workspace = true }
+g7-openarm-policy = { workspace = true }
 g7-openarm-real2sim = { workspace = true }
+g7-openarm-rehearsal = { workspace = true }
+g7-openarm-residual-rl = { workspace = true }
 g7-openarm-state-estimator = { workspace = true }
 g7-openarm-sysid = { workspace = true }
 g7-openarm-utils = { workspace = true }
@@ -97,6 +109,7 @@ fixable = ["ALL"]
 known-first-party = [
     "g7_openarm_config",
     "g7_openarm_contact",
+    "g7_openarm_dynamics",
     "g7_openarm_hardware",
     "g7_openarm_hommi",
     "g7_openarm_idl",
@@ -106,7 +119,10 @@ known-first-party = [
     "g7_openarm_natnet",
     "g7_openarm_optitrack",
     "g7_openarm_pinnzoo",
+    "g7_openarm_policy",
     "g7_openarm_real2sim",
+    "g7_openarm_rehearsal",
+    "g7_openarm_residual_rl",
     "g7_openarm_state_estimator",
     "g7_openarm_sysid",
     "g7_openarm_utils",

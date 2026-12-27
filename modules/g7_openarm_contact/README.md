@@ -1,4 +1,4 @@
-# OpenArm 螺栓螺帽接觸資料處理
+# OpenArm 接觸資料處理：螺栓螺帽、插孔、接頭
 
 把 OptiTrack 與手臂的錄檔，轉成接觸模型 $M_\theta$ 的訓練資料。輸入是每次試驗的原始錄檔，
 輸出是接觸模式標註、訓練窗、real2sim 片段與每次試驗的評估紀錄。
@@ -7,6 +7,8 @@
 - **處理全程離線。** 不連手臂、不用 DDS、也不開 OptiTrack，在任何電腦都能跑。
 - **OptiTrack 只用來產生標註。** 模型的輸入只有手臂自己的訊號，部署時不需要 OptiTrack。
 - **不需要力感測器。** 卡阻改由「手落後命令多少」判斷，見[標註規則](#標註規則)。
+- **插孔與接頭用同一套程式。** 換一個設定檔就好，見[插孔與接頭](#插孔與接頭)。
+  本文其他地方以螺栓螺帽說明，插孔時把「螺栓」讀成不動的那一件、「螺帽」讀成插進去的那一件。
 - **螺栓可以由左手夾持，也可以固定在治具上。** 兩種錄檔用同一套程式處理，
   見[左手持栓與治具固定](#左手持栓與治具固定)。
 
@@ -48,6 +50,8 @@ G7_DDS_INTERFACE=$NIC uv run scripts/contact_data.py record --batch D  # 左手�
 | `trial`（預設） | 手臂組裝螺帽，五個剛體、手臂狀態與命令 | `logs/contact/raw/` |
 | `free` | 手臂不接觸任何東西，自由運動 | `logs/contact/raw/` |
 | `threaded`、`touch` | 用手轉螺帽，只錄螺栓與螺帽 | `logs/contact/calibration/` |
+| `inserted`、`touch` | 插孔與接頭的校正，用手插，只錄兩個零件 | `logs/contact/calibration/` |
+| `weight` | 手臂停住，夾爪掛已知重量，見[砝碼](#砝碼沒有力感測器時量力) | `logs/contact/calibration/` |
 
 - 少了任何一個訊號，或 Motive 追蹤不到剛體時，不會開始錄，並說明缺了什麼。
 - 每次存檔後立刻檢查掉格、遮擋、訊號中斷、命令被硬體拒絕，並估計 OptiTrack 延遲。
@@ -108,12 +112,86 @@ uv run scripts/contact_data.py dataset
 ```
 
 手臂端的標記校正沿用 `scripts/optitrack.py static` 產生的 `logs/optitrack/calibration.json`。
+**每次校正的資料會自動分開。** 錄檔當下使用的校正會複製到 `logs/calibrations/<編號>/`，
+編號也寫進錄檔；處理時用的是錄檔自己的那一份，不是目前最新的那一份，
+結果存到 `processed/<編號>/<trial>.npz`。所以重貼標記、重新校正以後，舊錄檔仍可隨時重新處理，
+不必自己整理資料夾。要故意換一份校正時，才用 `--arms` 與 `--thread` 指定。
 缺少這個檔案時仍能標註咬合，但無法判斷卡阻，也不會產生訓練窗。
 
 `process` 每份錄檔印一行摘要，`doubtful` 是標註信心低於 0.8 的時間比例。
 比例高的先看 `logs/contact/processed/plots/` 的圖。
 
+處理螺紋以外的零件時，每個指令都要帶同一個設定檔，例如
+`uv run scripts/contact_data.py --config contact_peg.toml process logs/recordings/*.npz`。
+
 同一場次若有錄檔開頭忘了轉手腕，可先用 `delay` 求出延遲，再以 `--delay-ms` 指定。
+
+## 砝碼：沒有力感測器時量力
+
+沒有力感測器，力只能從兩個地方知道：手落後命令多少，以及馬達回報的力矩。掛上已知重量可以量出兩者可不可信。
+手臂停在做任務的姿勢（`home` 之後不要 `wbc start`），用繩子把重物掛在夾爪上，每個重量錄 5 秒，
+**第一筆與最後一筆不掛東西**：
+
+```bash
+G7_DDS_INTERFACE=$NIC uv run scripts/contact_data.py record weight --set arm=right --set kg=0
+G7_DDS_INTERFACE=$NIC uv run scripts/contact_data.py record weight --set arm=right --set kg=0.5
+uv run scripts/contact_data.py weights logs/contact/calibration/weight-*.npz --tilt <roll> <pitch>
+```
+
+重力是 $F = mg$ ，方向已知，所以沿著重力比較就好：
+
+- **順應性** $C$ ：手多落後了 $\Delta x \approx C\,(F - F_0)$ ， $F_0$ 是被關節摩擦吃掉、手還沒動的那一段。
+  有了它，卡阻時的落後量可以換算成牛頓。至少要掛兩種重量才分得開 $C$ 與 $F_0$ 。
+- **手臂撐得住多少**：太重時控制器會讓命令跟著往下滑，那一筆不納入計算，但會印出是幾牛頓。
+  這也是手臂最多能推多大力。建議從輕的開始：0.1、0.2、0.3、0.5 kg。
+- **力矩的可信度**：用 $J^\top F = \tau - \tau_0$ 從馬達力矩反推力，與真正的重量相比。
+  差超過 30% 時會警告，這時應以落後量為準，力矩只當模型的輸入。
+
+換重量後手不會完全回到原位，印出的 `+-` 就是這個方法的解析度。
+
+## 插孔與接頭
+
+設定檔是 [`contact_peg.toml`](../../contact_peg.toml)（圓銷 `peg` 插進孔 `hole`）與
+[`contact_connector.toml`](../../contact_connector.toml)（插頭 `plug` 插進插座 `socket`）。
+換別的零件時複製一份來改，`include` 會帶入 `contact_data.toml` 的其他設定。
+一定要量的只有兩個數字：
+
+| 設定 | 怎麼量 |
+|---|---|
+| `depth` | 從插入口的端面到插到底，用游標卡尺量 |
+| `origin_to_face` | 插入件在 Motive 的原點到它前端面，沿著軸向的距離 |
+
+**校正**同樣用手做，不需要手臂：
+
+| 錄檔 | 怎麼錄 | 用途 |
+|---|---|---|
+| `inserted` | 先插到底，靜止 1 秒以上；再拉到快要出來、插回底，重複三次。圓銷另外來回轉一轉 | 兩者的軸線、插到底的位置、接頭的方向 |
+| `touch` | 前端面平貼在孔旁邊的端面上滑動，不要插進去 | 確認 `depth`，也就是端面的高度 |
+
+```bash
+uv run scripts/contact_data.py --config contact_peg.toml record inserted
+uv run scripts/contact_data.py --config contact_peg.toml record touch
+uv run scripts/contact_data.py --config contact_peg.toml calibrate \
+    logs/contact/calibration/inserted-<時間>.npz --touch logs/contact/calibration/touch-<時間>.npz
+```
+
+模式沿用同樣的四種，意義換成：
+
+| 模式 | 插孔與接頭的判斷依據 |
+|---|---|
+| `no_contact` 未接觸 | 還沒到達端面 |
+| `face` 端面接觸 | 前端面停在孔口的高度，可能在上面滑動找孔 |
+| `engaged` 咬合 | 前端面已經低於孔口，在孔裡 |
+| `jammed` 卡阻 | 在孔裡或孔口停住，而手沿軸向落後命令超過門檻 |
+
+卡阻看的是 `press`，不是 `windup`，因為插入是直線運動。門檻 `jam_mm` 是每隻手 10 mm：
+手臂很軟，兩手各落後約 10 mm 時，推力才到能算「用力推」的程度。
+旗標 `spinning` 在這裡表示在端面上滑動找孔，`cross_thread` 表示卡住時是歪的，另外多一個
+`seated`（已經插到底）。試驗結果是 `success`、`incomplete`、`never_inserted`、`jam`、
+`stuck_to_pad`、`dropped` 與 `bolt_dropped`。
+
+以合成錄檔評分，圓銷與接頭各 26 份，試驗結果全部判對；卡阻的召回率約 96%，精確率 84% 到 89%，
+多半是開始的時刻差零點幾秒。和螺栓一樣，這只說明程式照設計運作。
 
 ## 座標與物理量
 
@@ -242,14 +320,17 @@ $s$ 、 $\theta$ 與接觸模式只看螺帽相對螺栓的位姿，所以螺栓
 | `cmd_grip` | (K, 2) | 夾爪命令 |
 
 `<body>` 為 `base`、`left`、`right`、`bolt`、`nut`。螺紋校正的錄檔只需要後兩個。
+`meta` 的 `calibration` 是錄檔當時的校正編號，見 `logs/calibrations/`。
 兩邊的時間戳必須相差在 0.1 秒以內（`sync.max_lag`）， `record` 會處理好這件事。
-`extra_*` 是 `record` 另外保留、目前沒有用到的訊號：硬體的循環計數與狀態、IMU 姿態、影格到達時間。
+`extra_*` 是 `record` 另外保留、目前沒有用到的訊號：硬體的循環計數與狀態、IMU 姿態、影格到達時間，
+以及 WBC 實際跟隨的手部目標（`extra_target_*`）、policy 修正前的目標（`extra_policy_*`）與底盤里程計
+（`extra_odom_*`）。這三項有送出才會有；訓練 VLA 時要學的動作就是 `extra_target_*`。
 
 ## 輸出
 
 | 檔案 | 內容 |
 |---|---|
-| `processed/<trial>.npz` | 共同時間軸上的所有訊號、標註與原始量測 |
+| `processed/<校正編號>/<trial>.npz` | 共同時間軸上的所有訊號、標註與原始量測 |
 | `dataset/contact/{train,val,test}.npz` | 模型輸入、目標與每個窗的結尾位置 |
 | `dataset/real2sim.npz` | 0.5 秒片段：起始狀態、MIT 命令、實際軌跡 |
 | `dataset/trials.jsonl` | 每次試驗一行：結果、階段、事件、品質 |
@@ -332,7 +413,7 @@ batch["bolt_in_hand"]  # (3,) True：左手持栓，False：治具固定
 ## 還沒做的事
 
 - **上實機前的確認。** `record` 要先在控制電腦上實際接一次，確認五個剛體與兩個訊號都收得到。
-- **VLA 示範資料。** 草案中的 LeRobot 格式示範資料需要相機畫面，這裡沒有產生。
+- **VLA 示範資料。** 需要相機畫面，由操作台錄製，再用 [`g7_openarm_policy`](../g7_openarm_policy/README.md) 轉檔。
 - **標記點層級的檢查。** 驅動程式只提供剛體位姿，因此離群檢查在位姿層級進行。
 - **以 SDF 排除穿透。** 目前只限制在螺旋線、軸向間隙與接觸深度內。
 

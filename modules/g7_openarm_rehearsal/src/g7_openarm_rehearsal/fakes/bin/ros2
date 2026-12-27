@@ -1,0 +1,7 @@
+#!/bin/bash
+# Stands in for `ros2 launch mocap_optitrack_driver optitrack2.launch.py`.
+if [[ "$1 $2 $3" != "launch mocap_optitrack_driver optitrack2.launch.py" ]]; then
+    echo "pretended ros2: only the OptiTrack driver can be launched, not: $*" >&2
+    exit 1
+fi
+exec "$REHEARSAL_PYTHON" -u -m g7_openarm_rehearsal.driver
