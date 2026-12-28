@@ -38,7 +38,41 @@ The robot computer (Thor) runs only the hardware interface
 `rt/lowstate.reserve[1]` carries the hardware status (IMU fresh, applying,
 holding, motor feedback missing), and the interface prints link statistics every
 5 s: command rate, longest gap, how many hardware cycles old the applied
-commands were, dropped commands, missed motor replies and stale IMU cycles.
+commands were, dropped commands, missed motor replies, stale IMU cycles and
+cycles without `rt/lowstate` because a CAN bus failed.
+
+## When a CAN bus fails
+
+A bus fails when its frames cannot be written (`No buffer space available`: the
+send queue is full because nothing acknowledges the frames, e.g. a pulled CAN
+cable or unpowered motors, or the controller is error-passive / bus-off;
+`Network is down`; `No such device`: the USB adapter is gone) or when none of
+its motors answers (a bus-off controller drops frames without an error). One
+silent motor on a working bus is not a bus failure: it is reported as missed
+motor replies, as before.
+
+- **While a bus fails** its motor state is stale, so `rt/lowstate` and
+  `rt/imustate` are not published, an applied `rt/lowcmd` turns into the hold
+  command on the buses that still work, and no `rt/lowcmd` is applied. The
+  controller's lowlevel stops sending `rt/lowcmd` when `rt/lowstate` stops.
+  Each failing bus prints at most one line per second: the bus, how long it has
+  been failing, the error and the kernel's bus state (state, transmit/receive
+  error counters, restart-ms, restart and bus-off counts).
+- **Bus-off.** `[hardware] can_restart_ms` (100 ms) lets the kernel restart a
+  bus-off controller by itself; with 0 it stays off until the hardware
+  interface starts again. The interface is set up once at start; it is never
+  taken down, re-initialized or re-enabled while running.
+- **Recovery.** A bus is back when it takes frames again and every motor on it
+  that is checked at start answers. Then the bus prints `recovered`,
+  `rt/lowstate` is published again, and the hardware keeps holding until a
+  fresh `rt/lowcmd` is within `[hardware] resume_tolerance` of the measured
+  joints. A command from before the failure is never applied.
+- **Adapter unplugged.** The socket of a vanished interface does not come back:
+  reconnect the adapter and restart the launcher.
+
+The startup prints each bus's state, so error counters and earlier
+error-passive or bus-off events (counted while the adapter stays plugged in)
+are visible before the arms move.
 
 ## IMU
 

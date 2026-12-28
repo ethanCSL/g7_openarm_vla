@@ -35,12 +35,12 @@ computer, as before.
    `uv sync`.
 2. **Wired network.** Connect both computers with a cable or through a switch,
    not Wi-Fi. Find each computer's wired NIC and its IPv4 address with
-   `ip -br addr` (on the G7's Thor it is `enP2p6s0`). If the switch hands out
+   `ip -br addr` (on the G7's Thor it is `enP3p6s0`). If the switch hands out
    addresses (DHCP), keep them. Otherwise give each NIC a static address in the
    same subnet:
 
    ```bash
-   NIC=enP2p6s0  # this computer's wired NIC, from `ip -br addr`
+   NIC=enP3p6s0  # this computer's wired NIC, from `ip -br addr`
    sudo nmcli con add type ethernet ifname "$NIC" con-name g7-link \
      ipv4.method manual ipv4.addresses 192.168.50.10/24 ipv4.never-default yes \
      ipv6.method disabled connection.autoconnect-priority 10
@@ -66,10 +66,10 @@ computer, as before.
 1. **Thor first.** It asks for sudo to set up the CAN interfaces.
 
    ```bash
-   G7_DDS_INTERFACE=enP2p6s0 uv run scripts/real_robot.py
+   G7_DDS_INTERFACE=enP3p6s0 uv run scripts/real_robot.py
    ```
 
-   It prints `hardware: driving [...] at 100 Hz, DDS domain ... on 'enP2p6s0'`,
+   It prints `hardware: driving [...] at 100 Hz, DDS domain ... on 'enP3p6s0'`,
    then a link line every 5 s that stays `rt/lowcmd waiting` until a controller
    sends commands. With the base enabled it first checks the IMU and prints
    `[imu] ... -> PASS`.
@@ -140,7 +140,7 @@ the Motive PC streams to the controller computer over the same switch:
 
 ```bash
 # Thor
-G7_DDS_INTERFACE=enP2p6s0 uv run scripts/real_robot.py
+G7_DDS_INTERFACE=enP3p6s0 uv run scripts/real_robot.py
 
 # controller computer, terminal 1: OptiTrack driver (configures and activates itself)
 source /opt/ros/humble/setup.bash && source ~/test/mocap_ws/install/setup.bash

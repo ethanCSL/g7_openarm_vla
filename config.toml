@@ -8,6 +8,12 @@ initial_gripper = 1.0 # normalized openness: 0.010=closed, 1.0=open
 [dds]
 domain_id = 0
 interface = "lo"
+# Unicast DDS, no multicast: the robot-LAN address of every computer on the
+# robot domain, this one's included (controller 192.168.0.101, Thor
+# 192.168.0.102). Both computers must list them, or they do not find each
+# other. [] = multicast (the unitree default). Never used on "lo" (simulation).
+# Override per run: G7_DDS_PEERS="a,b", or G7_DDS_PEERS=none for multicast.
+peers = ["192.168.0.101", "192.168.0.102"]
 
 [hardware]
 hz = 100.0
@@ -16,21 +22,23 @@ base_can = "can_base"
 left_arm_can = "can_left"
 right_arm_can = "can_right"
 can_fd = true
+can_restart_ms = 100 # ms after a bus-off before the kernel restarts the CAN controller; 0 = stays off until relaunch
 # base ids: [FL, FLW, FR, FRW, RL, RLW, RR, RRW]
 base_ids            = [ 0x01, 0x05, 0x02, 0x06, 0x03, 0x07, 0x04, 0x08 ]
 base_direction      = [ -1.0,  1.0, -1.0, -1.0, -1.0,  1.0, -1.0, -1.0 ]
 left_arm_direction  = [ -1.0, -1.0,  1.0, -1.0,  1.0, -1.0, -1.0,  1.0, -1.0 ] # index -1 -> camera pitch 
-left_arm_offset     = [  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0,  0.0, -0.967 ]
+left_arm_offset     = [  0.0,  0.0,  0.0,  0.2114,  0.0,  0.0,  0.0,  0.0, -0.967 ]
 right_arm_direction = [  1.0,  1.0,  1.0, -1.0,  1.0, -1.0,  1.0,  1.0, 1.0 ] # index -1 -> camera yaw
 right_arm_offset    = [ -0.052453, 0.016594, -0.048638, -0.000572, -0.047112, -0.006676, 0.022698, 0.0, 0.0597 ]
 # Calibrated physical gripper motor positions [rad].
-left_gripper_open   = -1.774
-left_gripper_close  = -6.070
-right_gripper_open  =  2.240
-right_gripper_close = -2.635
+left_gripper_open   = -1.3984  
+left_gripper_close  = 0.0200 
+right_gripper_open  =  -2.7678
+right_gripper_close = -1.4128
 # rt/lowcmd link to the controller computer
 cmd_timeout      = 0.05 # s without a new rt/lowcmd before the wheels stop and the joints hold
 resume_tolerance = 0.2  # rad, largest arm joint error a command may have when it starts or resumes moving the arms
+arm_ignore_missing_ids = [ 0x09 ] # arm motors whose missing feedback is not a motor loss (0x09: head camera pitch/yaw)
 
 [optitrack]
 # mocap4ros2 OptiTrack driver: its /pose_stamped/<body> topics are read over DDS (scripts/optitrack.py)

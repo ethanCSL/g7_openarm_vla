@@ -7,6 +7,7 @@ from typing import Any
 from g7_openarm_config import BaseConfig, DDSConfig, parse_bool
 
 _EXPECTED_MOTOR_IDS = set(range(1, 9))
+_ARM_MOTOR_IDS = set(range(1, 10))
 _ALLOWED_DIRECTIONS = {-1.0, 1.0}
 
 
@@ -39,6 +40,11 @@ class HardwareConfig(BaseConfig):
     # Largest arm joint error [rad] between a command and the measured position that
     # the hardware accepts when it starts or resumes applying rt/lowcmd.
     resume_tolerance: float
+    # Arm-bus motor send IDs whose missing feedback does not count as a lost motor.
+    arm_ignore_missing_ids: tuple[int, ...]
+    # Milliseconds after a bus-off before the kernel restarts the CAN controller;
+    # 0 leaves a bus-off bus off until the hardware interface starts again.
+    can_restart_ms: int
     dds: DDSConfig
 
     def __post_init__(self) -> None:
@@ -94,6 +100,21 @@ class HardwareConfig(BaseConfig):
             if any(type(value) not in (int, float) for value in values):
                 raise ValueError(f"{field} must contain only numbers: {values!r}")
 
+        if any(
+            type(value) is not int or value not in _ARM_MOTOR_IDS
+            for value in self.arm_ignore_missing_ids
+        ):
+            raise ValueError(
+                "hardware.arm_ignore_missing_ids must contain arm motor IDs 1..9, "
+                f"got {list(self.arm_ignore_missing_ids)!r}"
+            )
+
+        if type(self.can_restart_ms) is not int or self.can_restart_ms < 0:
+            raise ValueError(
+                "hardware.can_restart_ms must be a non-negative integer (0: no automatic "
+                f"restart), got {self.can_restart_ms!r}"
+            )
+
     @property
     def interval(self) -> float:
         return 1.0 / self.hz
@@ -140,6 +161,8 @@ class HardwareConfig(BaseConfig):
             right_gripper_close=float(section["right_gripper_close"]),
             cmd_timeout=float(section["cmd_timeout"]),
             resume_tolerance=float(section["resume_tolerance"]),
+            arm_ignore_missing_ids=tuple(section.get("arm_ignore_missing_ids", ())),
+            can_restart_ms=section.get("can_restart_ms", 0),
             dds=DDSConfig.from_mapping(data),
         )
 

@@ -8,9 +8,11 @@ module README for the two-computer setup.
 
 from __future__ import annotations
 
+import contextlib
 import signal
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import damiao_can as dc
@@ -58,6 +60,7 @@ from g7_openarm_utils.unitree import (
     build_thread,
 )
 
+from .can_bus import NO_REPLY, BusMonitor, describe_bus, failure_reason, interface_config
 from .command_guard import (
     LEFT_ARM_MIT_JOINTS,
     RIGHT_ARM_MIT_JOINTS,
@@ -131,6 +134,37 @@ bus_config = {
 }
 
 
+def _checked_ids(iface: str) -> list[int]:
+    """Motors of a bus whose replies are checked (all but hardware.arm_ignore_missing_ids)."""
+    ignored = (
+        config.arm_ignore_missing_ids
+        if iface in (config.left_arm_can, config.right_arm_can)
+        else ()
+    )
+    return [send_id for send_id in bus_config[iface]["send_ids"] if send_id not in ignored]
+
+
+def _bus_results(result: dc.DamiaoCANGroupRecvResult) -> dict[str, dc.DamiaoCANRecvResult]:
+    buses = (result.get(index=index) for index in range(result.size()))
+    return {bus.can_interface: bus for bus in buses}
+
+
+def _bus_answered(bus: dc.DamiaoCANRecvResult) -> bool:
+    """Every checked motor of the bus replied."""
+    return not set(_checked_ids(bus.can_interface)) & set(bus.missing)
+
+
+def _bus_silent(bus: dc.DamiaoCANRecvResult) -> bool:
+    """No checked motor of the bus replied."""
+    checked = set(_checked_ids(bus.can_interface))
+    return bool(checked) and checked <= set(bus.missing)
+
+
+def _motors_ok(result: dc.DamiaoCANGroupRecvResult) -> bool:
+    """Whether every motor replied, apart from those in hardware.arm_ignore_missing_ids."""
+    return all(_bus_answered(bus) for bus in _bus_results(result).values())
+
+
 def get_enable_interfaces() -> list[str]:
     result = []
     if BASE_ENABLED:
@@ -174,7 +208,7 @@ def _read_left_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
     open_q  = config.left_gripper_open
 
     gripper_low = lowstate.motor_state[low_idx(Joint.L8)]
-    gripper_dev = dev_list[-1]
+    gripper_dev = dev_list[7]  # 0x08; dev_list[8] is the head motor (0x09)
 
     gripper_low.q  = motor_to_openness(gripper_dev.get_position(), close_q, open_q)
     gripper_low.dq = gripper_dev.get_velocity() / (open_q - close_q)
@@ -196,7 +230,7 @@ def _read_right_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
     close_q = config.right_gripper_close
 
     gripper_low = lowstate.motor_state[low_idx(Joint.R8)]
-    gripper_dev = dev_list[-1]
+    gripper_dev = dev_list[7]  # 0x08; dev_list[8] is the head motor (0x09)
 
     gripper_low.q  = motor_to_openness(gripper_dev.get_position(), close_q, open_q)
     gripper_low.dq = gripper_dev.get_velocity() / (open_q - close_q)
@@ -285,6 +319,14 @@ def _write_right_arm(device: dc.DamiaoCAN, lowcmd: HGLowCmd_):
         i=0.5
     ))
 
+
+_WRITERS = {
+    config.base_can: _write_base,
+    config.left_arm_can: _write_left_arm,
+    config.right_arm_can: _write_right_arm,
+}
+
+
 def driven_joints() -> tuple[Joint, ...]:
     """Joints whose commands this hardware sends to a motor."""
     joints: list[Joint] = []
@@ -319,6 +361,7 @@ class _LinkWindow:
     max_command_age: int = 0  # hardware cycles between a command's source lowstate and use
     motor_misses: int = 0
     imu_stale_cycles: int = 0
+    withheld_cycles: int = 0  # cycles without rt/lowstate because a CAN bus failed
 
 
 class HardwareNode:
@@ -345,15 +388,7 @@ class HardwareNode:
                 self.imu.close()
             raise
 
-        self.watchdog = CommandWatchdog(config.cmd_timeout)
-        # (command, time.monotonic() it arrived); replaced as a whole by the DDS thread.
-        self._latest_cmd: tuple[HGLowCmd_, float] | None = None
-        self._applied_cmd: HGLowCmd_ | None = None
-        self._hold_cmd: HGLowCmd_ | None = None
-        self._last_refusal_log = 0.0
-        self._last_report = time.monotonic()
-        self.window = _LinkWindow()
-        self.tick = 0
+        self._init_loop_state()
 
         self.lowcmd_sub = build_sub("rt/lowcmd", HGLowCmd_, self.lowcmd_handle)
         self.lowstate_pub = build_pub("rt/lowstate", HGLowState_)
@@ -361,14 +396,27 @@ class HardwareNode:
 
         self.control_thread = build_thread(config.hz, self.control_loop)
 
+    def _init_loop_state(self) -> None:
+        self.watchdog = CommandWatchdog(config.cmd_timeout)
+        # (command, time.monotonic() it arrived); replaced as a whole by the DDS thread.
+        self._latest_cmd: tuple[HGLowCmd_, float] | None = None
+        self._applied_cmd: HGLowCmd_ | None = None
+        self._hold_cmd: HGLowCmd_ | None = None
+        self._last_refusal_log = 0.0
+        self._last_report = time.monotonic()
+        self._last_recv: dc.DamiaoCANGroupRecvResult | None = None
+        self.window = _LinkWindow()
+        self.tick = 0
+        self.buses = BusMonitor(self.can_interfaces)
+
     def _init_motors(self) -> None:
         self.can_interfaces = get_enable_interfaces()
+        # Same bit timing as CANHelper.set_bitrate; with restart-ms the kernel
+        # restarts a bus-off controller by itself.
+        can_setup = interface_config(fd=config.can_fd, restart_ms=config.can_restart_ms)
         for iface in self.can_interfaces:
             print(f"Initializing CAN interface {iface}...", flush=True)
-            helper = dc.CANHelper(iface)
-            helper.set_down()
-            helper.set_bitrate(1_000_000, 5_000_000, config.can_fd)
-            helper.set_up()
+            dc.CANHelper(iface).configure(can_setup)
 
         self.group = dc.DamiaoCANGroup(self.can_interfaces, config.can_fd)
         for iface in self.can_interfaces:
@@ -382,6 +430,9 @@ class HardwareNode:
             )
             device.set_callback_mode_all(dc.CallbackMode.STATE)
             print(f"{iface}: expected responses = {device.expected_response_count()}", flush=True)
+        if config.arm_ignore_missing_ids:
+            ids = ", ".join(f"0x{send_id:02X}" for send_id in config.arm_ignore_missing_ids)
+            print(f"hardware: missing feedback from arm motors [{ids}] is ignored", flush=True)
 
         self.group.enable_all()
         time.sleep(0.1)
@@ -389,7 +440,7 @@ class HardwareNode:
             self.group.flush_rx()
             self.group.refresh_all()
             res = self.group.recv_all(1_000_000)
-            if res.ok:
+            if _motors_ok(res):
                 break
             print("hardware not ok", flush=True)
             print(res, flush=True)
@@ -397,8 +448,13 @@ class HardwareNode:
         else:
             raise RuntimeError("Initialize motor failed over 5 times...")
 
+        for iface in self.can_interfaces:
+            print(f"hardware: {iface}: {describe_bus(iface)}", flush=True)
+
     def lowcmd_handle(self, msg: HGLowCmd_) -> None:
-        now = time.monotonic()
+        self._receive(msg, time.monotonic())
+
+    def _receive(self, msg: HGLowCmd_, now: float) -> None:
         if not command_is_finite(msg, self.driven):
             self.window.invalid_commands += 1
             return
@@ -410,15 +466,36 @@ class HardwareNode:
         self._latest_cmd = (msg, now)
 
     def control_loop(self) -> None:
-        now = time.monotonic()
+        self._cycle(time.monotonic())
+
+    def _cycle(self, now: float) -> None:
+        """One hardware cycle.
+
+        While any CAN bus is failing, its motor state is stale: rt/lowstate and
+        rt/imustate are not published, an applied rt/lowcmd turns into the hold
+        command, and no rt/lowcmd is applied. Once every bus takes frames again
+        and its motors answer, publishing resumes and rt/lowcmd is applied only
+        after the usual check that it is close to the measured joints.
+        """
         self.tick = (self.tick + 1) & TICK_MASK
 
-        self.group.flush_rx()
-        self.group.refresh_all()
-        result = self.group.recv_all(8_000)
-        motor_lost = not result.ok
+        result, errors = self._poll_motors()
+        replies = _bus_results(result) if result is not None else {}
+        for iface in self.can_interfaces:
+            bus = replies.get(iface)
+            if iface in errors:
+                self.buses.failed(now, iface, errors[iface])
+            elif bus is not None and _bus_silent(bus):
+                self.buses.failed(now, iface, NO_REPLY)
+            elif bus is not None and _bus_answered(bus):
+                self.buses.answered(now, iface)
+        buses_ok = not self.buses.failing
+
+        motor_lost = result is None or not _motors_ok(result)
         if motor_lost:
             self.window.motor_misses += 1
+        if result is not None:
+            self._last_recv = result
 
         lowstate = HGLowState_default()
         if BASE_ENABLED:
@@ -435,7 +512,7 @@ class HardwareNode:
         if not imu_ok:
             self.window.imu_stale_cycles += 1
 
-        cmd = self._select_command(now, lowstate)
+        cmd = self._select_command(now, lowstate, buses_ok)
 
         status = 0
         if imu_ok:
@@ -451,16 +528,49 @@ class HardwareNode:
         lowstate.reserve[GROUPS_SLOT] = self.groups
         lowstate.reserve[STATUS_SLOT] = status
 
-        if self.lowstate_pub is not None:
-            self.lowstate_pub.Write(lowstate)
-        if self.imustate_pub is not None:
-            self.imustate_pub.Write(lowstate.imu_state)
+        if buses_ok:
+            if self.lowstate_pub is not None:
+                self.lowstate_pub.Write(lowstate)
+            if self.imustate_pub is not None:
+                self.imustate_pub.Write(lowstate.imu_state)
+        else:
+            self.window.withheld_cycles += 1
 
         if cmd is not None:
-            self._write(cmd)
+            # A bus that could not be written this cycle is skipped.
+            for iface, reason in self._write(cmd, skip=errors).items():
+                self.buses.failed(now, iface, reason)
 
+        self.buses.report(now)
         if now - self._last_report >= REPORT_INTERVAL:
-            self._report(now, result)
+            self._report(now)
+
+    def _poll_motors(
+        self,
+    ) -> tuple[dc.DamiaoCANGroupRecvResult | None, dict[str, str]]:
+        """Ask every motor for its state.
+
+        Returns the replies (None if receiving failed) and the buses whose socket
+        raised this cycle, with the reason.
+        """
+        errors: dict[str, str] = {}
+        for iface in self.can_interfaces:
+            device = self.group.get_device(iface)
+            try:
+                device.flush_rx()
+                device.refresh_all()
+            except dc.CANSocketException as exc:
+                errors[iface] = failure_reason(exc)
+
+        try:
+            result = self.group.recv_all(8_000)
+        except dc.CANSocketException as exc:
+            # The group does not say which bus it was reading: count them all.
+            reason = f"receive: {failure_reason(exc)}"
+            for iface in self.can_interfaces:
+                errors.setdefault(iface, reason)
+            return None, errors
+        return result, errors
 
     def _fill_imu(self, lowstate: HGLowState_, now: float) -> bool:
         imu_state = lowstate.imu_state
@@ -475,12 +585,15 @@ class HardwareNode:
         imu_state.rpy = list(sample.rpy)
         return sample.received_at > 0.0 and now - sample.received_at < IMU_MAX_GAP
 
-    def _select_command(self, now: float, lowstate: HGLowState_) -> HGLowCmd_ | None:
+    def _select_command(
+        self, now: float, lowstate: HGLowState_, buses_ok: bool = True
+    ) -> HGLowCmd_ | None:
         latest = self._latest_cmd
         cmd, received_at = latest if latest is not None else (None, None)
 
         command_close = False
-        if cmd is not None and self.watchdog.state is not LinkState.ACTIVE:
+        # The closeness check needs a fresh lowstate, which a failing bus cannot give.
+        if buses_ok and cmd is not None and self.watchdog.state is not LinkState.ACTIVE:
             joint, error = largest_joint_error(cmd, lowstate, self.mit_joints)
             command_close = error <= config.resume_tolerance
             if not command_close and now - self._last_refusal_log >= 1.0:
@@ -492,9 +605,10 @@ class HardwareNode:
                 )
 
         previous = self.watchdog.state
-        state = self.watchdog.step(now, received_at, command_close)
+        state = self.watchdog.step(now, received_at, command_close, motors_ok=buses_ok)
         if state is not previous:
-            print(f"hardware: rt/lowcmd {previous.value} -> {state.value}", flush=True)
+            why = "" if buses_ok else f" (CAN {', '.join(self.buses.failing)} failing)"
+            print(f"hardware: rt/lowcmd {previous.value} -> {state.value}{why}", flush=True)
 
         if state is LinkState.ACTIVE:
             assert cmd is not None
@@ -514,20 +628,19 @@ class HardwareNode:
             self._hold_cmd = hold_command(self._applied_cmd, self.wheel_joints, self.mit_joints)
         return self._hold_cmd
 
-    def _write(self, cmd: HGLowCmd_) -> None:
-        if BASE_ENABLED:
-            device = self.group.get_device(config.base_can)
-            _write_base(device, cmd)
+    def _write(self, cmd: HGLowCmd_, skip: Iterable[str] = ()) -> dict[str, str]:
+        """Send cmd on every bus but skip; returns the buses whose writes failed, with why."""
+        failures: dict[str, str] = {}
+        for iface in self.can_interfaces:
+            if iface in skip:
+                continue
+            try:
+                _WRITERS[iface](self.group.get_device(iface), cmd)
+            except dc.CANSocketException as exc:
+                failures[iface] = failure_reason(exc)
+        return failures
 
-        if LEFT_ARM_ENABLED or HEAD_ENABLED:
-            device = self.group.get_device(config.left_arm_can)
-            _write_left_arm(device, cmd)
-
-        if RIGHT_ARM_ENABLED or HEAD_ENABLED:
-            device = self.group.get_device(config.right_arm_can)
-            _write_right_arm(device, cmd)
-
-    def _report(self, now: float, result) -> None:
+    def _report(self, now: float) -> None:
         window, self.window = self.window, _LinkWindow()
         elapsed = now - self._last_report
         self._last_report = now
@@ -538,10 +651,11 @@ class HardwareNode:
             f"max_age={window.max_command_age}cycles "
             f"invalid={window.invalid_commands} "
             f"motor_misses={window.motor_misses} "
-            f"imu_stale={window.imu_stale_cycles}"
+            f"imu_stale={window.imu_stale_cycles} "
+            f"lowstate_withheld={window.withheld_cycles}cycles"
         )
-        if window.motor_misses:
-            line += f" last_recv: {result}"
+        if window.motor_misses and self._last_recv is not None:
+            line += f" last_recv: {self._last_recv}"
         print(line, flush=True)
 
     def shutdown(self) -> None:
@@ -558,15 +672,25 @@ class HardwareNode:
 
         hold = self._hold()
         if hold is not None:
+            failures: dict[str, str] = {}
             for _ in range(3):
-                self.group.flush_rx()
-                self._write(hold)
-                self.group.recv_all(8_000)
+                for iface in self.can_interfaces:
+                    with contextlib.suppress(dc.CANSocketException):
+                        self.group.get_device(iface).flush_rx()
+                failures = self._write(hold)
+                with contextlib.suppress(dc.CANSocketException):
+                    self.group.recv_all(8_000)
             print(
                 "hardware: motors left enabled holding the last target"
                 + (" (wheels stopped)" if self.wheel_joints else ""),
                 flush=True,
             )
+            for iface, reason in failures.items():
+                print(
+                    f"hardware: could not send the hold command on {iface} ({reason}); "
+                    "its motors keep executing the last command they received",
+                    flush=True,
+                )
 
         if self.imu is not None:
             self.imu.close()

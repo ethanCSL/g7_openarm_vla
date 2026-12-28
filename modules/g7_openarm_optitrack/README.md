@@ -23,7 +23,7 @@ Controller PC (x86)                e.g. 192.168.0.101, NIC enx7cc2c65314b0
    ├─ a launcher that moves the arms, e.g. real_vr.py --remote-hardware
    └─ scripts/optitrack.py         reads both DDS domains
    │  DDS domain 0 (dds.domain_id): rt/lowstate, rt/lowcmd
-Jetson Thor                        NIC enP2p6s0
+Jetson Thor                        NIC enP3p6s0
    └─ scripts/real_robot.py        Damiao motors, IMU
 ```
 
@@ -82,7 +82,7 @@ setting there. Keep the two domain ids different.
 ### Every session
 
 1. **Motive PC.** Motive running, all three rigid bodies tracked.
-2. **Thor.** `G7_DDS_INTERFACE=enP2p6s0 uv run scripts/real_robot.py`
+2. **Thor.** `G7_DDS_INTERFACE=enP3p6s0 uv run scripts/real_robot.py`
 3. **Controller PC, terminal 1: the driver.** The launch file configures and
    activates the driver itself.
 
