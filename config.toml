@@ -23,6 +23,7 @@ base_can = "can_base"
 left_arm_can = "can_left"
 right_arm_can = "can_right"
 can_fd = true
+can_restart_ms = 100 # ms after a bus-off before the kernel restarts the CAN controller; 0 = stays off until relaunch
 # base ids: [FL, FLW, FR, FRW, RL, RLW, RR, RRW]
 base_ids            = [ 0x01, 0x05, 0x02, 0x06, 0x03, 0x07, 0x04, 0x08 ]
 base_direction      = [ -1.0,  1.0, -1.0, -1.0, -1.0,  1.0, -1.0, -1.0 ]
@@ -38,6 +39,7 @@ right_gripper_close = -1.4021
 # rt/lowcmd link to the controller computer
 cmd_timeout      = 0.05 # s without a new rt/lowcmd before the wheels stop and the joints hold
 resume_tolerance = 0.2  # rad, largest arm joint error a command may have when it starts or resumes moving the arms
+arm_ignore_missing_ids = [ 0x09 ] # arm motors whose missing feedback is not a motor loss (0x09: head camera pitch/yaw)
 
 [optitrack]
 # mocap4ros2 OptiTrack driver: its /pose_stamped/<body> topics are read over DDS (scripts/optitrack.py)

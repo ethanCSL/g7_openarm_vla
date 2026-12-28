@@ -49,6 +49,23 @@ def test_active_ignores_closeness():
     assert dog.step(0.01, 0.01, command_close=False) is LinkState.ACTIVE
 
 
+def test_failing_bus_holds_and_resumes_only_through_the_closeness_check():
+    dog = CommandWatchdog(TIMEOUT)
+    dog.step(0.0, 0.0, command_close=True)
+    # Fresh, close commands do not keep it active while a bus fails.
+    assert dog.step(0.01, 0.01, command_close=True, motors_ok=False) is LinkState.HOLD
+    assert dog.step(0.02, 0.02, command_close=True, motors_ok=False) is LinkState.HOLD
+    # Buses back: the command from during the failure is stale, a far one is refused.
+    assert dog.step(0.08, 0.02, command_close=True) is LinkState.HOLD
+    assert dog.step(0.09, 0.09, command_close=False) is LinkState.HOLD
+    assert dog.step(0.10, 0.10, command_close=True) is LinkState.ACTIVE
+
+
+def test_failing_bus_keeps_waiting():
+    dog = CommandWatchdog(TIMEOUT)
+    assert dog.step(0.0, 0.0, command_close=True, motors_ok=False) is LinkState.WAITING
+
+
 def test_hold_command_stops_wheels_and_mit_joints_only():
     last = LowCmd()
     wheel, steer, arm, gripper = Joint.AMR_FLW, Joint.AMR_FL, Joint.L1, Joint.L8

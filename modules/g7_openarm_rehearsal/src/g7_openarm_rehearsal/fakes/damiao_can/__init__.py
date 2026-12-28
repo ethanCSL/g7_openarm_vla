@@ -27,6 +27,7 @@ MotorType = enum.Enum("MotorType", "DM8009 DM6006 DM4340 DM4310")
 ControlMode = enum.Enum("ControlMode", "MIT POS_VEL VEL POS_FORCE")
 CallbackMode = enum.Enum("CallbackMode", "STATE PARAM IGNORE")
 TORQUE_NOISE = 0.05  # Nm
+SILENT_MOTOR = 0x04  # on the first bus, while the fault "motor" is on
 
 
 @dataclass
@@ -56,6 +57,22 @@ class PosForceParam:
     i: float
 
 
+class CANSocketException(RuntimeError):
+    """Raised by the real library when a frame cannot be written; never here."""
+
+
+@dataclass
+class CANInterfaceConfig:
+    bitrate: int = 0
+    dbitrate: int = 0
+    fd_enabled: bool = False
+    sample_point: float = 0.0
+    dsample_point: float = 0.0
+    dsjw: int = 0
+    restart_ms: int = 0
+    bring_up: bool = False
+
+
 class CANHelper:
     def __init__(self, interface: str) -> None:
         self.interface = interface
@@ -65,6 +82,8 @@ class CANHelper:
     def set_bitrate(self, bitrate: int, dbitrate: int, fd: bool) -> None: ...
 
     def set_up(self) -> None: ...
+
+    def configure(self, config: CANInterfaceConfig) -> None: ...
 
 
 @dataclass
@@ -90,8 +109,29 @@ class Motor:
 
 @dataclass
 class DamiaoCANRecvResult:
-    ok: bool
-    missing: list[str] = field(default_factory=list)
+    """What came back on one bus: `missing` are the send IDs that did not answer."""
+
+    can_interface: str
+    missing: list[int] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing
+
+
+@dataclass
+class DamiaoCANGroupRecvResult:
+    buses: list[DamiaoCANRecvResult]
+
+    @property
+    def ok(self) -> bool:
+        return all(bus.ok for bus in self.buses)
+
+    def size(self) -> int:
+        return len(self.buses)
+
+    def get(self, index: int) -> DamiaoCANRecvResult:
+        return self.buses[index]
 
 
 class DamiaoCAN:
@@ -121,6 +161,12 @@ class DamiaoCAN:
 
     def get_motors(self) -> list[Motor]:
         return self._motors
+
+    def flush_rx(self) -> None: ...
+
+    def refresh_all(self) -> None:
+        with self._robot.world.lock:
+            self.read()
 
     def read(self) -> None:
         if self.arm is None:
@@ -209,6 +255,9 @@ class DamiaoCANGroup:
             for device in self._devices.values():
                 device.read()
 
-    def recv_all(self, timeout_us: int = 500) -> DamiaoCANRecvResult:
-        lost = self._robot.faults.of("motor")
-        return DamiaoCANRecvResult(not lost, lost)
+    def recv_all(self, timeout_us: int = 500) -> DamiaoCANGroupRecvResult:
+        silent = [SILENT_MOTOR] if self._robot.faults.on("motor") else []
+        first = next(iter(self._devices))
+        return DamiaoCANGroupRecvResult(
+            [DamiaoCANRecvResult(n, silent if n == first else []) for n in self._devices]
+        )

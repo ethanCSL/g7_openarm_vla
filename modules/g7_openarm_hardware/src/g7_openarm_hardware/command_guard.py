@@ -10,6 +10,10 @@ at its last command.
 It starts or resumes applying rt/lowcmd only when the command's arm targets are
 close to the measured arm joints, so a controller whose reference drifted while
 the link was down cannot make the arms jump.
+
+A failing CAN bus also turns an applied rt/lowcmd into the hold command, and no
+rt/lowcmd is applied until the buses are back and a command passes the same
+closeness check.
 """
 
 from __future__ import annotations
@@ -42,15 +46,26 @@ class CommandWatchdog:
         self.timeout = timeout
         self.state = LinkState.WAITING
 
-    def step(self, now: float, received_at: float | None, command_close: bool) -> LinkState:
+    def step(
+        self,
+        now: float,
+        received_at: float | None,
+        command_close: bool,
+        motors_ok: bool = True,
+    ) -> LinkState:
         """Advance one hardware cycle.
 
         received_at: time.monotonic() at which the newest command arrived, None if none did.
         command_close: the newest command's arm targets are close to the measured joints.
+        motors_ok: every CAN bus takes frames and answers; False holds an active link
+            and keeps the link from becoming active.
         """
         fresh = received_at is not None and now - received_at <= self.timeout
 
-        if self.state is LinkState.ACTIVE:
+        if not motors_ok:
+            if self.state is LinkState.ACTIVE:
+                self.state = LinkState.HOLD
+        elif self.state is LinkState.ACTIVE:
             if not fresh:
                 self.state = LinkState.HOLD
         elif fresh and command_close:
