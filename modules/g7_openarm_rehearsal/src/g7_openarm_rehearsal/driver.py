@@ -37,6 +37,7 @@ from .world import Truth, pose_of, start_phase
 PARAMETERS = "mocap_ws/install/mocap_optitrack_driver/share/mocap_optitrack_driver/config"
 PARAMETER_FILE = "mocap_optitrack_driver_params.yaml"
 MOTIVE = ("base_link", "openarm_left", "openarm_right")  # and the two parts
+KNOCKED = se3.from_rotvec(np.radians([0.0, 0.0, 6.0]), np.array([0.015, 0.0, 0.0]))
 
 
 def listed_bodies(text: str) -> list[str]:
@@ -105,7 +106,8 @@ class Driver:
         noise = np.eye(4)  # turned so little that this is a rotation
         noise[:3, :3] += [[0, -z, y], [z, 0, -x], [-y, x, 0]]
         noise[:3, 3] = lab.noise_mm / 1e3 * rng.standard_normal(3)
-        return pose_of(self._frames["world"] @ thing @ self._frames[body] @ noise)
+        knocked = KNOCKED if body in self._faults.of("moved") else np.eye(4)
+        return pose_of(self._frames["world"] @ thing @ self._frames[body] @ knocked @ noise)
 
     def run(self, stop: threading.Event) -> None:
         threading.Thread(target=self.listen, daemon=True).start()

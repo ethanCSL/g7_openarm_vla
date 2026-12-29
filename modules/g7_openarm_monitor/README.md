@@ -57,6 +57,41 @@ uv run scripts/lab_check.py live            # Thor、OptiTrack 驅動、Quest �
 `version` 與 `config.toml` 後面的代碼，兩台電腦要一樣。
 `live` 會數每個訊號的頻率，也會比較 OptiTrack 與關節角算出的手，相差超過 5 mm 代表標記被碰過或零點變了。
 
+## 校正
+
+貼在底座或夾爪上的標記動過、重建過 Motive 剛體，或 `lab_check.py live` 說相差超過 5 mm 時，就要重新校正。
+在 `console` 頁面左上角的「校正」頁籤做，不必再開三個終端機：
+
+1. 清空桌面和手臂周圍，兩手不要夾東西。姿勢清單 [`optitrack_poses.toml`](../../optitrack_poses.toml)
+   沒有考慮桌子。急停開關放在手邊。
+2. 在剛體表確認底座和兩個夾爪都追蹤得到。標記整片移位可以直接校正；同一個剛體裡標記之間的距離變了，
+   要先在 Motive 用原本的名稱重建剛體。
+3. 按「開始校正」兩次。沒有開的 OptiTrack 驅動和手臂控制會自動啟動，然後手臂回到初始姿勢，
+   再一個一個走完姿勢。每到一個，等手臂和標記停穩 1 秒才擷取。
+4. 走完會自動計算並停在結果。**按「採用」之前，什麼都沒有改。**
+
+| 姿勢 | 時間 | 能知道什麼 |
+|---|---|---|
+| 12 個 | 約 2 分鐘 | 標記在哪裡 |
+| 28 個 | 約 4 分鐘 | 標記在哪裡，以及關節零點有沒有偏 |
+
+**標記的位置和關節零點是兩件事**，結果也分開列，各有自己的按鍵：
+
+- **只有標記動過**：按「採用」。新的校正寫進這台電腦的 `logs/optitrack/calibration.json`，頁面立刻改用它，
+  原本的留在同一個資料夾的 `<時間>-replaced.calib.json`。關節零點、`config.toml` 和 Thor 都不用改。
+- **關節零點也有偏**：只有 28 個姿勢都支持、而且改了之後留一驗證的誤差明顯變小，頁面才會這樣說。
+  按「修改關節零點」會改這台電腦的 `config.toml`（留一份 `config.toml.before`），並給一行在 Thor 上貼的指令。
+  兩台都改好、手臂控制和 `real_robot.py` 都重新啟動之後，**要再校正一次**，因為原本算標記時用的是舊零點。
+  手臂因重力下垂、連桿長度的誤差，看起來也會像零點有偏。只想把移位的標記校正回來時，按「只採用標記位置」。
+  那行指令會先檢查 Thor 的舊數字，和這台不同就不改，並顯示 `NOT CHANGED`。
+
+手臂被擋住、訊號中斷，或連續三個姿勢看不到標記時，手臂會停住並寫出原因，處理好按「繼續」，會從同一個姿勢接著做。
+單獨一個姿勢看不到標記就跳過。隨時可以按「暫停」（或 `P`、`H`）與「停止」；停止時已經擷取 8 個以上，就用現有的計算。
+校正時不能收資料，也不能送其他手臂指令，只有「停住」一直有效。
+
+每次的擷取都存成 `logs/optitrack/<時間>-static.csv`，和 `optitrack.py static` 錄的一樣，可以用 `optitrack.py solve`
+重算。原理和正負號見 [`g7_openarm_optitrack`](../g7_openarm_optitrack/README.md)。
+
 ## 收資料
 
 第一次使用前，先檢查 [`console.toml`](../../console.toml) 的 OptiTrack 驅動路徑，
@@ -185,7 +220,7 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 | 區塊 | 內容 |
 |---|---|
 | 最上方 | 需要注意的事，嚴重的排前面。看舊試驗時，現在的手臂出問題也會顯示 |
-| 收資料、程式 | 見上文。只有 `console` 有 |
+| 收資料、校正、程式 | 見上文。只有 `console` 有 |
 | 四個數字 | 追蹤到幾個剛體、mocap 與關節角相差多少、誤差最大的關節 $q_{\mathrm{cmd}} - q$ 、力矩最大的關節與最靠近極限的關節 |
 | 立體圖 | 由關節角算出的手臂，和 OptiTrack 看到的每個剛體畫在一起，彩色細線是物件最近 5 秒的軌跡。拖曳旋轉，滾輪縮放，也可以跟著選到的剛體 |
 | Mocap 剛體 | 每個剛體的頻率、最近 7 秒追蹤到的比例、以底座為原點的位置 $x$ 、 $y$ 、 $z$ （mm）、是否必要。點一列就選到它 |
@@ -195,8 +230,8 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 | 試驗、事件 | 點一筆試驗會回放，點一個事件會跳到那個時刻 |
 
 「mocap 與關節角」是 OptiTrack 看到的 TCP 和關節角算出的 TCP 之間的距離。它包含校正誤差、
-手臂模型誤差與 OptiTrack 的延遲，所以手動得快時會變大。手臂靜止時仍然偏大，就要檢查標記有沒有移位，
-或重做校正。
+手臂模型誤差與 OptiTrack 的延遲，所以手動得快時會變大。手臂靜止時仍然偏大，標記多半移位了，
+到「校正」頁籤重做一次。
 
 「剛體速度」由相鄰兩個取樣（每秒 20 次）的位置算出，用來找標記跳動：手沒有快速移動卻出現尖峰，
 通常是標記被遮住或 Motive 認錯標記。
@@ -239,6 +274,7 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 | `core.js` | 用語、示警與事件的文字、一次試驗的資料 |
 | `robot.js`、`scene.js`、`curves.js` | 四個數字、剛體表與關節、立體圖、曲線 |
 | `console.js` | 收資料、程式、相機、試驗清單 |
+| `calibrate.js` | 校正 |
 | `layout.js` | 區塊的位置與大小。預設版面是 `USUAL`，各區塊的最小寬高是 `PANELS` |
 | `app.js` | 資料從哪裡來、目前顯示哪個時刻 |
 | `demo.js` | 只放進試用檔，模擬機器人與程式 |
@@ -250,6 +286,7 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 ## 還沒做的事
 
 - 接上真的手臂、OptiTrack、D435i 與 ZED 2 各確認一次，包括從頁面啟動 Thor 上的程式。
+- 校正只用假手臂和假標記走過，第一次在實機上做時請站在急停開關旁邊。
 - 用第一批實機錄檔重新確認示警門檻，尤其是 `off_mm`：之前量到的雙手誤差約 $2\ \mathrm{cm}$ ，離預設值不遠。
 
 把 `.npz` 與影片轉成 LeRobot 資料集：見 [`g7_openarm_policy`](../g7_openarm_policy/README.md)。

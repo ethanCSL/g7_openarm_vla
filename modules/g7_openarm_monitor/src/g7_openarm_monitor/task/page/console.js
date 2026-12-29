@@ -204,13 +204,15 @@ function buildPrograms() {
 function sure(button) {
   if (!("sure" in button.dataset) || button.classList.contains("asking")) {
     button.classList.remove("asking");
+    button.put = null; // its words are drawn again
     return true;
   }
   const words = button.innerHTML;
   button.classList.add("asking");
-  button.textContent = "手臂會動，再按一次";
+  button.textContent = button.dataset.sure || "手臂會動，再按一次";
   setTimeout(() => {
     button.classList.remove("asking");
+    button.put = null;
     if (button.classList.contains("go")) redraw();
     else button.innerHTML = words;
   }, 3000);
@@ -251,7 +253,8 @@ function drawPrograms(snap) {
     go.disabled = (!mayAct() && !(name === "robot" && !one.startable)) || one.state === "stopping";
     if (name === "arms") {
       el.li.querySelector(".commands").hidden = one.state !== "running" || !one.status;
-      for (const b of el.li.querySelectorAll("[data-arms]")) b.disabled = !mayAct();
+      for (const b of el.li.querySelectorAll("[data-arms]"))
+        b.disabled = !mayAct() || (calibrating() && b.dataset.arms !== "hold");
     }
   }
 }
@@ -391,6 +394,7 @@ function setupConsole() {
     const field = $("settings").elements[key];
     if (field) field.value = value ?? "";
   }
+  setupCalibrate();
   $("settings").addEventListener("change", () => store.set("session", sessionSettings()));
   // Each task has its own list of bodies that it needs.
   $("settings").elements.task.addEventListener("change", (e) => mayAct() && act({ action: "task", task: e.target.value }));
@@ -419,6 +423,7 @@ function consoleKey(e) {
     if (app.console.programs.arms.state === "running") act({ action: "arms", command: "hold" });
     return true;
   }
+  if (calibrateKey(key)) return true;
   if (session.phase === "idle") return false;
   const what = { arrowright: "main", n: "main", arrowleft: "redo", r: "redo", p: "pause", escape: "finish", q: "finish" }[key];
   if (!what || $(what).disabled) return false;
@@ -428,6 +433,7 @@ function consoleKey(e) {
 
 function drawConsole(snap) {
   drawCollect();
+  drawCalibrate();
   drawPrograms(snap);
   drawTrials();
 }

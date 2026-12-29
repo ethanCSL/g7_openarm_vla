@@ -25,10 +25,11 @@ from pathlib import Path
 
 from g7_openarm_contact import config, recording
 from g7_openarm_optitrack.calibration import Calibration
-from g7_openarm_optitrack.config import OptiTrackConfig
+from g7_openarm_optitrack.config import OptiTrackConfig, enabled_arms
 from g7_openarm_optitrack.dataset import DEFAULT_CALIBRATION
 
 from . import cameras, demo, settings
+from .calibrate import Calibrator
 from .console import Console
 from .export import reports, write_page
 from .monitor import Monitor
@@ -99,7 +100,12 @@ def cmd_live(args: argparse.Namespace) -> None:
     if args.command == "console":
         programs = Programs(cfg, opti.domain_id, opti.dds.interface, Path("logs") / "console")
         head = cameras.hommi_section().get("head_camera", "realsense")
-        console = Console(cfg, programs, args.out, args.out / STATUS_FILE, head)
+        moving = enabled_arms()
+        bodies = {role: opti.body(role) for role in ("base", *moving)}
+        calibrator = Calibrator(programs, monitor.source, moving, bodies, args.arms)
+        console = Console(
+            cfg, programs, args.out, args.out / STATUS_FILE, head, calibrator=calibrator
+        )
         monitor.needed = console.needs
         try:
             programs.start("recorder")  # it only listens

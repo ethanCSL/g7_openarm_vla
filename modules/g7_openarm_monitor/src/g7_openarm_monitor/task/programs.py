@@ -32,6 +32,7 @@ KEEP_LINES = 400
 # wait for the processor, not the controller.
 CAMERAS_NICE = 10
 ANSWER_S = 4.0  # an answer of the arms' controller that takes longer got lost
+ASK_S, HURRY_S = 1.0, 0.3  # how often it is asked, and while somebody waits for the arms
 OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
     "arms": {"script": ("real_vr.py", "real.py")},
     "cameras": {"head": ("realsense", "zed2")},
@@ -208,7 +209,9 @@ class Programs:
         self._children: dict[str, Child] = {}
         self._options: dict[str, dict[str, str]] = {}
         self.arm_status: dict[str, str] | None = None
-        self._arm_asked = 0.0
+        self._arm_status_of = 0.0  # when the question was put that arm_status answers
+        self.hurry = False
+        self._arm_asked = self._arm_question = 0.0
         self._outside: dict[str, str] = {}
         self._scanned = 0.0
 
@@ -375,19 +378,27 @@ class Programs:
             self._arm_asked = 0.0  # it is up, and can be asked
         if m := _ARM_STATUS.fullmatch(line):
             self.arm_status, self._arm_asked = m.groupdict(), time.monotonic()
+            self._arm_status_of = self._arm_question
             return True
         return False
 
     def _ask_arms(self) -> None:
         """Once a second when the last answer has arrived, later when it got lost."""
-        if self.running("arms") and time.monotonic() - self._arm_asked > 1.0:
-            self._arm_asked = time.monotonic() + ANSWER_S
+        pause = HURRY_S if self.hurry else ASK_S
+        if self.running("arms") and time.monotonic() - self._arm_asked > pause:
+            self._arm_question = time.monotonic()
+            self._arm_asked = self._arm_question + ANSWER_S
             with contextlib.suppress(ProgramError):
                 self.say("arms", "status")
 
     def arms_now(self) -> dict[str, str] | None:
         """The arms' last answer, None where this page did not start them."""
         return self.arm_status if self.running("arms") else None
+
+    def arms_after(self, moment: float) -> dict[str, str] | None:
+        """The last answer if it was asked for after ``moment`` (time.monotonic): only then
+        does it know of a command given at that moment."""
+        return self.arms_now() if self._arm_status_of > moment else None
 
     # ---------------------------------------------------------------- report
 

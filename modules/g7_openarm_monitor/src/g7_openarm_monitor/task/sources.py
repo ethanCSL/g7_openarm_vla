@@ -96,8 +96,8 @@ class LiveSource:
         self._streams.look()
         return self._streams.objects()
 
-    def window(self, now: float) -> RawRecording:
-        return assemble(self._streams.rows(now - KEEP_S), {"trial": "live"})
+    def window(self, now: float, seconds: float = KEEP_S) -> RawRecording:
+        return assemble(self._streams.rows(now - seconds), {"trial": "live"})
 
     def close(self) -> None:
         self._streams.close()
@@ -134,8 +134,8 @@ class ReplaySource:
     def objects(self) -> list[str]:
         return [body for body in self.rec.mocap if body not in ROLES]
 
-    def window(self, now: float) -> RawRecording:
-        rec, since = self.rec, now - KEEP_S
+    def window(self, now: float, seconds: float = KEEP_S) -> RawRecording:
+        rec, since = self.rec, now - seconds
         mocap: dict[str, BodyTrack] = {}
         extra: dict[str, np.ndarray] = {}
         for body, track in rec.mocap.items():

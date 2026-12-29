@@ -10,6 +10,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 import tomllib
@@ -21,7 +22,7 @@ import numpy as np
 
 from .byhand import SECONDS, begin
 from .lab import ARMS, load, set_faults
-from .setup import MOTIVE_DOMAIN, environment, replace
+from .setup import MOTIVE_DOMAIN, REPOSITORY, environment, replace
 from .terminals import Failed, Page, Terminal, wait_for
 
 LAUNCH = ["ros2", "launch", "mocap_optitrack_driver", "optitrack2.launch.py"]
@@ -74,29 +75,45 @@ class Day:
             yield one
 
     @contextmanager
-    def console(self) -> Iterator[Page]:
-        """The operator console with everything started from its page, and the Quest."""
+    def page(self) -> Iterator[Page]:
+        """The operator console, and the end of the arms' programs that its page started."""
         with self.terminal("console", ["scripts/task_monitor.py", "console"]) as one:
             found = one.expect(r"(http://\S+)/#key=(\S+)", 40)
             page = Page(found[1], found[2])
-            quest = [sys.executable, "-m", "g7_openarm_rehearsal.quest"]
-            with self.terminal("quest", quest):
+            try:
+                yield page
+            finally:
                 try:
-                    for program in ("robot", "mocap", "cameras"):
-                        page.must("start", program=program)
-                    streams = lambda: page.snap["streams"]  # noqa: E731
-                    names = ("state", *self.parts)
-                    good = lambda: all(  # noqa: E731
-                        streams().get(n, {}).get("level") == 0 for n in names
-                    )
-                    wait_for("the streams", 40, good)
-                    page.must("start", program="arms")
-                    wait_for("the arms", 60, lambda: self.status(page).get("ready") == "ready")
-                    yield page
-                finally:
-                    page.do("stop", program="arms")
-                    if problem := page.do("stop", program="robot"):
-                        self._end_robot(problem)
+                    for name in ("arms", "robot"):
+                        self.end(page, name)
+                except Failed as e:
+                    self._end_robot(str(e))
+
+    @staticmethod
+    def end(page: Page, name: str) -> None:
+        """Stopping takes a while, and the page only shows when it is done."""
+        if page.program(name)["state"] == "running":
+            page.must("stop", program=name)
+        ended = lambda: page.program(name)["state"] in ("off", "failed")  # noqa: E731
+        wait_for(f"the end of {name}", 40, ended)
+
+    @contextmanager
+    def console(self) -> Iterator[Page]:
+        """The operator console with everything started from its page, and the Quest."""
+        quest = [sys.executable, "-m", "g7_openarm_rehearsal.quest"]
+        with self.page() as page, self.terminal("quest", quest):
+            for program in ("robot", "mocap", "cameras"):
+                page.must("start", program=program)
+            self.wait_for_streams(page, ("state", *self.parts))
+            page.must("start", program="arms")
+            wait_for("the arms", 60, lambda: self.status(page).get("ready") == "ready")
+            yield page
+
+    @staticmethod
+    def wait_for_streams(page: Page, names: tuple[str, ...]) -> None:
+        streams = lambda: page.snap["streams"]  # noqa: E731
+        good = lambda: all(streams().get(n, {}).get("level") == 0 for n in names)  # noqa: E731
+        wait_for("the streams", 40, good)
 
     def _end_robot(self, problem: str) -> None:
         """A robot that is left over would be a second one for the next that starts."""
@@ -182,13 +199,17 @@ class Day:
         """Type the printed <arm>_arm_offset into both computers' config.toml."""
         for arm in ARMS:
             name = f"{arm}_arm_offset"
-            new = next((x for x in lines if x.strip().startswith(name + " = ")), None)
+            new = next((x for x in lines if re.match(rf"\s*{name}\s*=", x)), None)
             if new is None:
                 raise Failed(f"no {name} is printed")
             for computer in (self.thor, self.controller):
                 file = computer / "config.toml"
                 value = new.split("=", 1)[1].strip()
                 file.write_text(replace(file.read_text(), "hardware", name, value))
+
+    def forget_zeros(self) -> None:
+        """Both config.toml as on the first day, with the joints' zeros off."""
+        self.correct((REPOSITORY / "config.toml").read_text().splitlines())
 
 
 def newest(folder: Path, pattern: str) -> Path:
@@ -243,6 +264,65 @@ def again(day: Day) -> None:
         pattern = rf"\[{arm}\] 12 samples .* rms ([\d.]+) mm"
         apart = next(float(m[1]) for x in lines if (m := re.search(pattern, x)))
         day.note(apart < 3.0, f"{arm} hand: OptiTrack and joint angles {apart} mm apart")
+
+
+def guided(day: Day) -> None:
+    """Both calibrations from the console's page: the joints' zeros, then markers that moved."""
+    state = lambda: page.console["calibration"]  # noqa: E731
+
+    def calibrated(poses: int) -> dict:
+        page.must("calibrate", what="begin", poses=poses)
+        over = lambda: state()["phase"] in ("review", "idle", "paused")  # noqa: E731
+        time.sleep(1.0)
+        wait_for("the calibration", 90 + 15 * poses, over, 0.5)
+        if state()["phase"] != "review":
+            raise Failed(f"the calibration: {state()['message']}")
+        found = state()["result"]
+        seen = ", ".join(f"{arm} {e['mm']} mm" for arm, e in found["arms"].items())
+        print(f"      {found['poses']} poses, {seen}, moved {found['moved']}", flush=True)
+        return found
+
+    def apart() -> float:
+        """OptiTrack against the joint angles, as the page shows it now."""
+        time.sleep(1.0)
+        return max((v or [np.inf])[0] for v in page.snap["feed"]["off"].values())
+
+    def restarted() -> None:
+        page.must("start", program="robot")
+        Day.wait_for_streams(page, ("state",))
+
+    day.forget_zeros()  # an earlier chain may have corrected them
+    with day.page() as page:
+        restarted()
+        found = calibrated(28)
+        day.note(found["zeros"]["verdict"] == "off", f"the zeros: {found['zeros']['verdict']}")
+        page.must("calibrate", what="zeros")
+        run = subprocess.run(["bash", "-c", state()["zeros_command"]], capture_output=True)
+        print(f"      on Thor: {run.stdout.decode().strip()}", flush=True)
+        left = max(np.abs(v[1:6]).max() for v in day.errors_left().values())
+        day.note(left < NEAR_DEG, f"with the zeros written on both computers: {left:.2f} deg left")
+        for name in ("arms", "robot"):
+            Day.end(page, name)
+        restarted()
+
+        found = calibrated(28)
+        day.note(found["zeros"]["verdict"] == "fine", f"again: {found['zeros']['verdict']}")
+        page.must("calibrate", what="accept")
+        day.note(apart() < 3.0, f"OptiTrack and joint angles {apart()} mm apart")
+
+        in_use = day.controller / "logs" / "optitrack" / "calibration.json"
+        unmoved = in_use.read_text()
+        configs = [(c / "config.toml").read_text() for c in (day.controller, day.thor)]
+        set_faults(day.folder, {"moved": ["openarm_right"]})
+        day.note(apart() > 10.0, f"after a knock against the right markers: {apart()} mm")
+        found = calibrated(12)
+        far = {body: v[0] for body, v in found["moved"].items()}
+        day.note(abs(far.pop("right") - 15.0) < 2.0 > max(far.values()), "15 mm is found")
+        page.must("calibrate", what="accept")
+        day.note(apart() < 3.0, f"calibrated again: {apart()} mm")
+        same = configs == [(c / "config.toml").read_text() for c in (day.controller, day.thor)]
+        day.note(same, "neither config.toml was touched for the markers")
+    in_use.write_text(unmoved)  # the next chain finds the markers where they were
 
 
 def sweep(day: Day) -> None:
@@ -424,6 +504,7 @@ def faults(day: Day) -> None:
 CHAINS: dict[str, Callable[[Day], None]] = {
     "poses": poses,
     "again": again,
+    "guided": guided,
     "sweep": sweep,
     "parts": parts,
     "weights": weights,

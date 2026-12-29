@@ -92,6 +92,9 @@ class Feed:
     def restart(self) -> None:
         self._until = None
 
+    def recalibrate(self, arms: Calibration) -> None:
+        self._arms, self._base = arms, None
+
     def update(self, rec: RawRecording, until: float, zero: float) -> dict[str, Any]:
         """The samples since the last call, up to ``until``; times are told from ``zero``."""
         last = int(np.floor(until * FEED_HZ))

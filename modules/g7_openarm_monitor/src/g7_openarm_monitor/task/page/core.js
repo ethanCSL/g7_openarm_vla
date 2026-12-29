@@ -96,7 +96,7 @@ const ALERTS = {
     a.value < 0
       ? `${joint(a.joint)} 超出極限 ${num(-a.value, 1)}°`
       : `${joint(a.joint)} 離極限只剩 ${num(a.value, 1)}°`,
-  off: (a) => `${armName(a.arm)}夾爪的 mocap 與關節角相差 ${num(a.value, 0)}\u00a0mm，標記可能歪了`,
+  off: (a) => `${armName(a.arm)}夾爪的 mocap 與關節角相差 ${num(a.value, 0)}\u00a0mm，標記可能動過${app.console?.calibration ? "，可到「校正」重做" : ""}`,
   no_arms: () => "沒有夾爪標記的校正檔，不能比對 mocap 與關節角",
 };
 // [text, level]

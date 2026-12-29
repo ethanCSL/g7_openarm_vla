@@ -292,7 +292,7 @@ Quest and cameras and the real programs, without any hardware; see
 
 `scripts/task_monitor.py console` is a browser page for collecting data of any task: it
 starts and stops the OptiTrack driver, the cameras, the recorder and the arms' controller
-instead of one terminal each, records trials with LeRobot's keys, and shows the cameras,
+instead of one terminal each, calibrates the OptiTrack markers when they moved, records trials with LeRobot's keys, and shows the cameras,
 every rigid body that the OptiTrack driver publishes, and the arms. Its panels can be moved
 and resized. It is not a safety device. `live` only watches. Without a robot, open the page
 that `uv run scripts/task_monitor.py demo --out demo.html` writes; see

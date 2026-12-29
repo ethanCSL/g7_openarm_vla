@@ -1,4 +1,4 @@
-"""What the page may do: start and stop programs, and collect trials.
+"""What the page may do: start and stop programs, collect trials, calibrate.
 
 Every request names one of the actions below. The person who opened the page with the key
 that `task_monitor.py console` prints can act; anybody else can only watch.
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cameras
+from .calibrate import Calibrator
 from .programs import ProgramError, Programs
 from .recorder import read_status
 from .session import IDLE, Session, SessionError, Trials, check_text
@@ -35,9 +36,11 @@ class Console:
         recorder_file: Path,
         head_camera: str,
         previews: Path = cameras.PREVIEWS,
+        calibrator: Calibrator | None = None,
     ) -> None:
         self.key = secrets.token_urlsafe(16)
         self.programs, self._recorder_file = programs, recorder_file
+        self.calibrator = calibrator
         self._head_camera, self._previews = head_camera, previews
         self.trials = Trials(recordings / "console", recordings, recordings / "video")
         self._tasks_file = recordings / "console" / "tasks.json"
@@ -72,7 +75,9 @@ class Console:
         if action in ("start", "stop"):
             self._program(action, str(asked.get("program")), asked.get("options") or {})
         elif action == "arms":
-            self.programs.command_arms(str(asked.get("command")))
+            self._arms(str(asked.get("command")))
+        elif action == "calibrate":
+            self._calibrate(str(asked.get("what")), asked)
         elif action == "begin":
             self._begin(asked.get("settings") or {})
         elif action in ("next", "redo", "finish"):
@@ -93,6 +98,24 @@ class Console:
                 self.session.keep(str(asked.get("trial")), bool(asked.get("kept")))
         else:
             raise SessionError(f"沒有 {action!r} 這個動作")
+
+    def _arms(self, command: str) -> None:
+        with self._lock:
+            if self.calibrator and self.calibrator.busy:
+                if command != "hold":
+                    raise SessionError("正在校正，停止後才能用這個指令")
+                with contextlib.suppress(SessionError):  # it stands already
+                    self.calibrator.pause()
+                    return
+        self.programs.command_arms(command)
+
+    def _calibrate(self, what: str, asked: dict[str, Any]) -> None:
+        if self.calibrator is None:
+            raise SessionError("這裡不能校正")
+        with self._lock:
+            if what == "begin" and self.session.phase != IDLE:
+                raise SessionError("正在收資料，停止後才能校正")
+            self.calibrator.act(what, asked)
 
     def _program(self, action: str, name: str, options: dict[str, str]) -> None:
         if not isinstance(options, dict):
@@ -133,6 +156,8 @@ class Console:
             self.programs.stop(name)
 
     def _begin(self, settings: dict[str, Any]) -> None:
+        if self.calibrator and self.calibrator.busy:
+            raise SessionError("正在校正，完成或停止後才能收資料")
         if not self.programs.running("recorder"):
             if read_status(self._recorder_file):
                 raise ProgramError("錄檔程式是在別的終端機開的，請先關掉它，或在那裡錄")
@@ -166,14 +191,18 @@ class Console:
                 self.session.step(snap, hello, seen, arms)
             except ProgramError as e:  # the recorder went away between two trials
                 self.session.interrupted(str(e))
+            if self.calibrator:
+                self.calibrator.step(snap)
 
     def state(self) -> dict[str, Any]:
         with self._lock:
             session, trials = self.session.state(), self.trials.list[-200:]
+            calibration = self.calibrator.state() if self.calibrator else None
         seen = cameras.read_status(self._previews)
         return {
             "programs": self.programs.state(),
             "session": session,
+            "calibration": calibration,
             "trials": trials,
             "cameras": seen["cameras"] if seen else None,
             "head": self._head_camera,
@@ -195,4 +224,6 @@ class Console:
         with self._lock:
             if self.session.phase != IDLE:
                 self.session.finish()
+            if self.calibrator:
+                self.calibrator.close()
         self.programs.close()

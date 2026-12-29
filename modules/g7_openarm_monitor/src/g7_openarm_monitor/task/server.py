@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from g7_openarm_optitrack.calibration import Calibration
+
 from .console import Console
 from .monitor import UPDATE_HZ, Monitor
 from .programs import ProgramError
@@ -28,7 +30,10 @@ from .session import SessionError
 from .sources import ReplaySource
 
 PAGE = Path(__file__).parent / "page"
-SCRIPTS = ("core.js", "robot.js", "scene.js", "curves.js", "console.js", "layout.js", "app.js")
+SCRIPTS = (
+    *("core.js", "robot.js", "scene.js", "curves.js"),
+    *("console.js", "calibrate.js", "layout.js", "app.js"),
+)
 FILES = {
     "/": ("index.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
@@ -47,6 +52,12 @@ class Reports:
         self._lock = threading.Lock()
         self._past: deque[dict[str, Any]] = deque(maxlen=int(BACKLOG_S * UPDATE_HZ))
         self._listeners: list[queue.Queue[str]] = []
+        self._calibration: Calibration | None = None  # new, for the next update
+        if console and console.calibrator:
+            console.calibrator.on_new = self._use
+
+    def _use(self, calibration: Calibration) -> None:
+        self._calibration = calibration
 
     @staticmethod
     def _event(name: str, data: Any) -> str:
@@ -81,6 +92,12 @@ class Reports:
     def update(self) -> None:
         source = self._monitor.source
         now = source.now()
+        if self._calibration:
+            with self._lock:
+                self._monitor.recalibrate(self._calibration)
+                self._calibration = None
+                self._past.clear()  # their positions are told in the old base_link
+                self._send(self._event("hello", self._monitor.hello()))
         if isinstance(source, ReplaySource) and now > source.stop:
             source.rewind()
             now = source.now()

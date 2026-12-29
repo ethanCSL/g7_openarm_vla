@@ -35,9 +35,13 @@
     <p id="problem" role="alert" hidden></p>
 
     <main>
-      <section data-panel="collect" id="collect" aria-label="收資料">
-        <h2 class="bar">收資料<span id="count"></span></h2>
-        <div class="fill">
+      <section data-panel="collect" aria-label="收資料與校正">
+        <div class="bar tabs" role="tablist">
+          <button type="button" role="tab" data-group="collect" data-tab="collect" aria-selected="true">收資料</button>
+          <button type="button" role="tab" data-group="collect" data-tab="calibrate" aria-selected="false">校正</button>
+          <span id="count"></span>
+        </div>
+        <div id="collect" class="tab fill">
           <p class="big" id="phase"></p>
           <div class="meter"><i id="phase-bar"></i></div>
           <p id="hint"></p>
@@ -55,6 +59,18 @@
             <label>重設場景<input name="reset_s" type="number" min="0" max="3600" value="30" /><i>秒</i></label>
             <label class="wide">備註<input name="note" maxlength="500" /></label>
           </form>
+        </div>
+        <div id="calibrate" class="tab fill" hidden>
+          <p class="big" id="cal-title"></p>
+          <div class="meter"><i id="cal-bar"></i></div>
+          <div id="cal-now"></div>
+          <label id="cal-poses">姿勢<select></select></label>
+          <button type="button" id="cal-main"></button>
+          <div class="buttons">
+            <button type="button" id="cal-second"></button>
+            <button type="button" id="cal-third"></button>
+          </div>
+          <div id="cal-more"></div>
         </div>
       </section>
 
@@ -203,6 +219,7 @@
     <script src="scene.js"></script>
     <script src="curves.js"></script>
     <script src="console.js"></script>
+    <script src="calibrate.js"></script>
     <script src="layout.js"></script>
     <script src="app.js"></script>
   </body>

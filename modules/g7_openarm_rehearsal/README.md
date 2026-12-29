@@ -16,7 +16,7 @@
 
 ```bash
 uv run scripts/rehearsal.py setup --task bolt          # 或 peg、connector
-uv run scripts/rehearsal.py run                        # 全部，約 25 分鐘
+uv run scripts/rehearsal.py run                        # 全部，約 35 分鐘
 uv run scripts/rehearsal.py run trials data --trials 3 # 只跑其中幾段
 ```
 
@@ -29,6 +29,7 @@ uv run scripts/rehearsal.py run trials data --trials 3 # 只跑其中幾段
 | `weights` | `home` 之後右手掛 0、0.1、0.2、0.3、0.5、0 kg，`record weight` 與 `weights` | 馬達力矩反推的重量差多少 |
 | `trials` | console 啟動全部程式，`home`、`wbc start`，用 Quest 錄幾筆 | 每筆都存檔，沒有問題訊息 |
 | `data` | `process`、`dataset` | 標註的結果 |
+| `guided` | 從操作台的「校正」頁籤做三次：零點有偏、改好零點之後、右夾爪的標記被碰歪 15 mm | 零點與標記有沒有分開，標記動過時 `config.toml` 有沒有被改到 |
 | `faults` | 錄到一半弄壞一樣東西 | 那一筆有沒有寫明原因，修好後能不能繼續 |
 
 要把演練的錄檔拿去試參數辨識時，`setup` 加 `--held-by fixture`：`real2sim.py identify --sim mujoco` 只認得

@@ -35,6 +35,7 @@ MEETING = {
 FAULTS = {
     "untracked": "a rigid body Motive does not see (name it): its last pose, over and over",
     "unlisted": "a rigid body the driver does not publish (name it)",
+    "moved": "a rigid body whose markers were knocked and stay where they are now (name it)",
     "camera": "a D435i that is unplugged (its serial number)",
     "quest": "the Quest stops sending",
     "robot": "Thor stops sending, as if the cable were pulled",

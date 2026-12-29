@@ -41,15 +41,6 @@ from .kinematics import ARMS
 MAX_SOLVE_SAMPLES = 600  # dynamic recordings are thinned to this many samples before a fit
 
 
-def _default_arms() -> tuple[str, ...]:
-    from g7_openarm_utils.layout import LEFT_ARM_ENABLED, RIGHT_ARM_ENABLED
-
-    arms = tuple(
-        arm for arm, on in (("left", LEFT_ARM_ENABLED), ("right", RIGHT_ARM_ENABLED)) if on
-    )
-    return arms or ARMS
-
-
 def _parse_joints(value: str) -> tuple[int, ...]:
     try:
         joints = tuple(sorted({int(v) for v in value.split(",") if v.strip()}))
@@ -83,13 +74,13 @@ def _add_stream_args(p: argparse.ArgumentParser) -> None:
 
 
 def _open_streams(args: argparse.Namespace):
-    from .config import OptiTrackConfig
+    from .config import OptiTrackConfig, enabled_arms
     from .stream import LiveStreams
 
     cfg = OptiTrackConfig.load().with_overrides(
         args.opti_domain, args.opti_interface, args.topic_prefix
     )
-    arms = args.arms or _default_arms()
+    arms = args.arms or enabled_arms()
     streams = LiveStreams(cfg, arms, use_stamp=not args.arrival_time)
     print(streams.describe())
     bodies = {role: cfg.body(role) for role in ("base", *arms)}

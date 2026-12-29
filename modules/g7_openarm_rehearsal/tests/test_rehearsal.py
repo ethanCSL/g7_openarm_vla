@@ -8,7 +8,7 @@ import pytest
 from g7_openarm_contact import thread
 from g7_openarm_monitor import arrival
 from g7_openarm_optitrack import se3
-from g7_openarm_rehearsal import byhand, driver, lab, setup, world
+from g7_openarm_rehearsal import byhand, chain, driver, lab, setup, world
 
 HZ = world.HZ
 
@@ -30,6 +30,20 @@ def test_the_real_robot_is_out_of_reach(folder):
         assert config["optitrack"]["domain_id"] >= lab.LOWEST_DOMAIN
         assert not (folder / computer / "config.toml").is_symlink()
         assert not (folder / computer / "logs").is_symlink()  # recordings stay here
+
+
+def test_the_joints_zeros_are_corrected_and_off_again(folder):
+    day = chain.Day(folder)
+    offsets = lambda: [  # noqa: E731
+        tomllib.loads((folder / c / "config.toml").read_text())["hardware"][f"{arm}_arm_offset"]
+        for c in ("controller", "thor")
+        for arm in lab.ARMS
+    ]
+    first = offsets()
+    day.correct([f"  {arm}_arm_offset = {[0.5] * 9}" for arm in lab.ARMS])
+    assert offsets() == [[0.5] * 9] * 4
+    day.forget_zeros()
+    assert offsets() == first
 
 
 def test_the_drivers_file_lists_what_the_task_needs(folder):

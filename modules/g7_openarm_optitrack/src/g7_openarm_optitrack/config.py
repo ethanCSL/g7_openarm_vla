@@ -75,3 +75,11 @@ class OptiTrackConfig(BaseConfig):
             right_body=section.get("right_body", "openarm_right"),
             dds=DDSConfig.from_mapping(data),
         )
+
+
+def enabled_arms() -> tuple[str, ...]:
+    """The arms that config.toml's control_mode moves; both where it moves none."""
+    from g7_openarm_utils.layout import LEFT_ARM_ENABLED, RIGHT_ARM_ENABLED
+
+    arms = (("left", LEFT_ARM_ENABLED), ("right", RIGHT_ARM_ENABLED))
+    return tuple(arm for arm, on in arms if on) or tuple(arm for arm, _ in arms)

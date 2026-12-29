@@ -153,6 +153,11 @@ So first fit the fixed transforms:
 - `X`: base_link in the base rigid body's frame
 - `Y_left`, `Y_right`: each end-effector rigid body in its TCP frame (`L_tcp`, `R_tcp`)
 
+These two are all that a marker that was knocked or stuck on anew changes: calibrate again, and
+leave the joint zeros (section 4) and `config.toml` as they are. The operator console does this
+section and section 4 with one button, no terminals: the tab 校正 of
+[`scripts/task_monitor.py console`](../g7_openarm_monitor/README.md). By hand:
+
 ```bash
 G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static
 ```

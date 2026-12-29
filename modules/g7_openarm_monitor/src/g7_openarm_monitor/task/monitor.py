@@ -100,8 +100,14 @@ class Monitor:
         self._recorder: dict[str, Any] | None = None
         self._feed.restart()
 
+    def recalibrate(self, arms: Calibration) -> None:
+        """From the next step on; `hello` changes with it."""
+        self._calibrated = True
+        self._feed.recalibrate(arms)
+        self._long["off"][:] = 0
+
     def hello(self) -> dict[str, Any]:
-        """What stays the same while the monitor runs."""
+        """What stays the same while the monitor runs, unless it is calibrated again."""
         source = self.source
         meta = source.rec.meta if isinstance(source, ReplaySource) else {}
         return {

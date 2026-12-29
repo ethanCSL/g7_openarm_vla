@@ -99,7 +99,82 @@ function demo(trials) {
     } else reset();
   };
 
+  // Much faster than the arms are. The zeros are off the first time, as after new motors.
+  const cal = {
+    phase: "idle", choices: [28, 12], count: 0, pose: 0, taken: 0, skipped: [], waiting: [], left_s: null, message: null,
+    in_use: { created: "2026-12-24T16:20:00", poses: 28, arms: { left: 4.1, right: 3.8 }, zeros_in_it: false },
+    good_mm: 5, result: null, zeros_command: "",
+  };
+  let calSince = 0;
+  let zerosOff = true;
+  const calTo = (phase, message = null) => {
+    Object.assign(cal, { phase, message });
+    calSince = now;
+  };
+  const calStop = (message) => {
+    if (cal.taken >= 8) calTo("solving");
+    else calTo("idle", message);
+  };
+  const stepCal = () => {
+    const passed = now - calSince;
+    if (cal.phase === "preparing" && passed > 1.5) {
+      cal.waiting = [];
+      calTo("moving");
+    } else if (cal.phase === "moving" && passed > 0.5) {
+      if (cal.pose === 0 && cal.taken) calTo("solving");
+      else if (cal.pose === 0) {
+        cal.pose = 1;
+        calTo("moving");
+      } else calTo("still");
+    } else if (cal.phase === "still" && passed > 0.3) {
+      if (cal.pose === 7 && !cal.skipped.length) cal.skipped.push({ pose: 7, code: "hidden", bodies: ["left"] });
+      else cal.taken += 1;
+      cal.pose = cal.pose < cal.count ? cal.pose + 1 : 0;
+      calTo("moving");
+    } else if (cal.phase === "solving" && passed > 1.2) {
+      const all = cal.taken > 20;
+      const off = all && zerosOff;
+      const zeros = off
+        ? {
+            verdict: "off", before: { left: 6.4, right: 5.2 }, after: { left: 1.3, right: 1.1 },
+            joints: [[1, 1.32, 0.09], [3, 1.28, 0.05], [9, -1.4, 0.08]].map(([j, deg, std]) => ({ joint: j, deg, std })),
+          }
+        : { verdict: "fine", before: { left: 1.3, right: 1.1 }, after: { left: 1.3, right: 1.1 }, joints: [] };
+      const [left, right] = zerosOff ? [6.4, 5.2] : [1.3, 1.1];
+      cal.result = {
+        poses: cal.taken, arms: { left: { mm: left, deg: left / 6 }, right: { mm: right, deg: right / 6 } }, good: !zerosOff,
+        moved: { base: [0.4, 0.1], left: [0.6, 0.2], right: [15.2, 6.0] }, base_moved_mm: 0.3, zeros: all ? zeros : null,
+      };
+      calTo("review");
+    }
+    cal.left_s = ["moving", "still"].includes(cal.phase) ? (cal.count - cal.taken) * 8.5 : null;
+  };
+  const calibrate = {
+    begin({ poses }) {
+      Object.assign(cal, { count: poses, pose: 0, taken: 0, skipped: [], result: null, zeros_command: "", waiting: ["arms", "right"] });
+      programs.arms = { ...on({ script: "real.py" }), status: { mode: "POSE", source: "mujoco", ready: "ready" } };
+      calTo("preparing");
+    },
+    pause: () => calTo("paused"),
+    go: () => calTo("moving"),
+    stop: () => calStop({ code: "stopped" }),
+    accept() {
+      const { arms, poses } = cal.result;
+      const errors = Object.fromEntries(Object.entries(arms).map(([arm, one]) => [arm, one.mm]));
+      const local = new Date(Date.now() - 60000 * new Date().getTimezoneOffset());
+      cal.in_use = { created: local.toISOString().slice(0, 19), poses, arms: errors, zeros_in_it: false };
+      calTo("idle", { code: "accepted" });
+    },
+    discard: () => calTo("idle", { code: "discarded" }),
+    zeros() {
+      zerosOff = false;
+      cal.zeros_command = "cd ~/g7_openarm_vla && sed -i.before … config.toml   （試用版，這是示意的指令）";
+      calTo("idle", { code: "zeros_written" });
+    },
+  };
+
   const actions = {
+    calibrate: (asked) => calibrate[asked.what](asked),
     begin({ settings }) {
       actions.task(settings);
       Object.assign(session, { settings, done: 0, paused: false, last: null });
@@ -159,6 +234,7 @@ function demo(trials) {
       setTimeout(() => (programs[program] = { state: "off", code: 0 }), 900);
     },
     arms({ command }) {
+      if (["moving", "still"].includes(cal.phase)) return calibrate.pause();
       (outputs.arms ??= []).push(command);
       programs.arms.status.mode = { hold: "HOLD", home: "HOME", "wbc start": "TRACKING" }[command];
     },
@@ -199,7 +275,7 @@ function demo(trials) {
     session.seconds = now - since;
     session.left = session.phase === "reset" ? (session.paused ? left : Math.max(session.settings.reset_s - (now - since), 0)) : null;
     return structuredClone({
-      programs, session, trials: list, head: programs.cameras.options?.head ?? "realsense", ignored: without[task],
+      programs, session, calibration: cal, trials: list, head: programs.cameras.options?.head ?? "realsense", ignored: without[task],
       task, tasks: Object.keys(without).filter(Boolean),
       cameras: programs.cameras.state === "running" ? { head: camera, left_wrist: camera, right_wrist: camera } : null,
       terminal: {
@@ -215,6 +291,7 @@ function demo(trials) {
     else if (session.phase === "recording" && now - since >= session.settings.trial_s) stop();
     else if (session.phase === "reset" && !session.paused && now - since >= session.settings.reset_s) start();
     if (session.phase === "recording" && at === 0) to("recording");
+    stepCal();
     const snap = report();
     if (session.phase === "recording") trial.snaps.push(snap);
     hear("console", state());
