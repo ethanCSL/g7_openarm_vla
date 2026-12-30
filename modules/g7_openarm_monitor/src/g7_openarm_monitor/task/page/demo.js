@@ -87,7 +87,7 @@ function demo(trials) {
     list.push({
       trial: trial.name, at: Date.now() / 1000, seconds: snaps.length * PERIOD,
       task: session.settings.task, note: session.settings.note,
-      problems, notes: [], videos: {}, kept: !throwAway,
+      problems, notes: [], videos: programs.cameras.state === "running" ? setting.places : {}, kept: !throwAway,
     });
     kept.set(trial.name, { name: trial.name, hello: { ...trials[trial.source].hello, kind: "replay" }, snaps });
     next = (trial.source + 1) % trials.length;
@@ -468,7 +468,7 @@ function demo(trials) {
   function drawPictures() {
     for (const figure of $("pictures").children) {
       const place = setting.places[figure.dataset.camera];
-      const on = app.review ? shared[figure.dataset.camera] : app.console.cameras?.[figure.dataset.camera]?.state === "ok";
+      const on = app.review ? shared[figure.dataset.camera] : showsPictures() && app.console.cameras?.[figure.dataset.camera]?.state === "ok";
       figure.classList.add("drawn");
       figure.querySelector("canvas").hidden = !on;
       if (!on) continue;

@@ -531,6 +531,7 @@ def test_every_camera_is_filmed_and_a_missing_one_does_not_stop_the_others(tmp_p
             lines.put(line)
         lines.put(None)
         all_.run(lines)
+        assert cameras.picture("head", tmp_path / "show") is None  # nobody has asked before
         all_.show()
         time.sleep(1.0)
         all_.stop()

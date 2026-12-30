@@ -44,9 +44,9 @@ class Here:
     """The console's end."""
 
     def __init__(self, folder, port):
-        self.folder, self.lines = folder, queue.Queue()
+        self.folder, self.lines, self.shown = folder, queue.Queue(), folder / "shown"
         out = folder / "recordings" / "video"
-        self.far = remote_cameras.Remote("127.0.0.1", out, port, folder / "shown")
+        self.far = remote_cameras.Remote("127.0.0.1", out, port, self.shown)
         self.thread = threading.Thread(target=self.far.run, args=(self.lines,))
         self.thread.start()
 
@@ -81,7 +81,6 @@ def here(tmp_path, thor):
 
 def test_a_trial_is_filmed_there_and_arrives_with_this_computers_times(thor, here):
     wait(here.good)
-    wait(lambda: (here.folder / "shown" / "head.jpg").exists())
     began = time.time()
     here.lines.put("start trial-1")
     time.sleep(1.5)
@@ -110,6 +109,24 @@ def test_a_trial_is_filmed_there_and_arrives_with_this_computers_times(thor, her
     # It stays there, and is not sent again.
     assert (thor.folder / "video" / "trial-1" / "copied").exists()
     assert json.loads(Line("127.0.0.1", thor.port).get("/waiting")) == []
+
+
+def test_pictures_come_only_while_somebody_looks_and_videos_always(thor, here, monkeypatch):
+    monkeypatch.setattr(cameras, "WATCHED_S", 0.5)
+    wait(here.good)
+    pictures = lambda: [*here.shown.glob("*.jpg"), *(thor.folder / "shown").glob("*.jpg")]  # noqa: E731
+    time.sleep(0.5)
+    assert not pictures()
+    first = wait(lambda: cameras.picture("head", here.shown))
+    assert first[:2] == b"\xff\xd8" and wait(lambda: len(pictures()) == 6)
+    assert wait(lambda: cameras.picture("head", here.shown) not in (None, first))  # it moves
+    here.lines.put("start trial-1")
+    wait(lambda: not pictures())
+    time.sleep(1.0)
+    here.lines.put("stop")
+    wait(lambda: here.finished("trial-1"))
+    assert all(video["frames"] > 30 for video in here.status()["last"]["videos"].values())
+    assert cameras.picture("status", here.shown) is None and not pictures()
 
 
 def test_only_one_console_and_the_cameras_are_free_without_one(tmp_path, thor, here):

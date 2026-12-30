@@ -84,7 +84,7 @@ def rig(request, tmp_path, monkeypatch):
     made.say, made.served = lines.put, service
     made.status = lambda: cameras.read_status(shown) or {}
     made.setup = lambda: made.status().get("setup") or {}
-    made.picture = lambda name: (shown / f"{name}.jpg").exists()
+    made.picture = lambda name: cameras.picture(name, shown) is not None
     wait(lambda: made.status().get("cameras", {}).get("head", {}).get("state") == "ok")
     yield made
     lines.put(None)

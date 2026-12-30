@@ -37,7 +37,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from g7_openarm_config import cameras as layout
 
-from .cameras import NAMES, PREVIEW_HZ, PREVIEWS, SPARES, Cameras, store
+from .cameras import NAMES, PREVIEW_HZ, PREVIEWS, SPARES, Cameras, picture, store, watched
 
 PORT = 8766
 VERSION = "2"  # of what the two computers say to each other
@@ -145,10 +145,7 @@ class Service:
         return time.monotonic() - self._heard < LEASE_S
 
     def picture(self, name: str) -> bytes | None:
-        if name in NAMES or name in SPARES:
-            with contextlib.suppress(OSError):
-                return (self._previews / f"{name}.jpg").read_bytes()
-        return None
+        return picture(name, self._previews)
 
     def waiting(self) -> list[dict[str, Any]]:
         """The trials whose videos have not been copied, oldest first."""
@@ -540,7 +537,9 @@ class Remote:
         while not self._stop.is_set():
             cameras = (self._status["cameras"] or {}) | (self._status.get("spares") or {})
             rounds += 1
-            for name in (*NAMES, *(SPARES if rounds % SPARE_EVERY == 0 else ())):
+            names = (*NAMES, *(SPARES if rounds % SPARE_EVERY == 0 else ()))
+            # Nothing goes over the cable that nobody looks at.
+            for name in names if watched(self._previews) else ():
                 path = self._previews / f"{name}.jpg"
                 if cameras.get(name, {}).get("state") != "ok":
                     path.unlink(missing_ok=True)

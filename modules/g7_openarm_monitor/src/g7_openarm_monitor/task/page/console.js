@@ -41,6 +41,17 @@ const MESSAGES = {
   error: (m) => m.text,
 };
 
+// Why no camera films what is collected now; "" when one does.
+function unfilmed({ phase, seconds }) {
+  if (phase === "saving") return "";
+  const { cameras, far } = app.console;
+  const all = Object.values(cameras ?? {});
+  // It begins a moment after the arms' signals.
+  if (all.some((c) => (phase === "recording" && seconds > 2 ? c.recording != null : c.state === "ok"))) return "";
+  const why = !cameras ? "相機沒有開" : far?.problem ? cameraBriefly(far.problem) : all.length ? "相機沒有在錄影" : "沒有指定相機";
+  return `${why}，${phase === "recording" ? "這次" : "錄的資料"}不會有影像`;
+}
+
 function drawCollect() {
   const { session, trials } = app.console;
   const { phase, paused, settings, message } = session;
@@ -79,6 +90,8 @@ function drawCollect() {
   }
   if (phase === "reset" && !message) lines.push(paused ? "" : "把場景擺回起點");
   if (idle && !message && !last) lines.push("每次存一個檔，按鍵同 LeRobot");
+  const dark = unfilmed(session);
+  if (dark) lines.push(`<span class="warn">${ICONS.warning}${esc(dark)}</span>`);
   put($("hint"), lines.filter(Boolean).map((l) => `<span>${l}</span>`).join(""));
 
   const main = $("main");
@@ -304,6 +317,11 @@ async function showOutput(name) {
 
 // ------------------------------------------------------------------- cameras
 
+// Without them the browser has less to do and nothing comes over the cable; the videos are made
+// where the cameras are plugged in.
+let livePictures = lasting.get("pictures") !== false;
+const showsPictures = () => livePictures;
+
 function buildCameras() {
   $("pictures").innerHTML = Object.entries(CAMERAS)
     .map(
@@ -313,11 +331,20 @@ function buildCameras() {
     )
     .join("");
   for (const figure of $("pictures").children) backend.watch?.(figure.dataset.camera, figure);
+  $("live-pictures").addEventListener("click", () => {
+    livePictures = !livePictures;
+    lasting.set("pictures", livePictures);
+    redraw();
+  });
 }
 
 function drawCameras() {
   const seen = app.console?.cameras;
   const { problem, copying } = app.console?.far ?? {};
+  const button = $("live-pictures");
+  button.hidden = !app.console || Boolean(app.review) || placing.open;
+  button.setAttribute("aria-pressed", showsPictures());
+  button.title = showsPictures() ? "關掉可以減輕這台電腦的負擔，照樣錄影" : "現在不顯示畫面，照樣錄影";
   for (const figure of $("pictures").children) {
     const name = figure.dataset.camera;
     const one = seen?.[name];
@@ -325,7 +352,7 @@ function drawCameras() {
     const again = Boolean(app.review);
     const film = again && app.review.films?.[name];
     video.hidden = !film;
-    img.hidden = again || !one || one.state !== "ok" || !img.src;
+    img.hidden = again || !one || one.state !== "ok" || !img.src || !showsPictures();
     figure.classList.toggle("live", !again && one?.state === "ok");
     note.textContent = again
       ? film || figure.classList.contains("drawn")
@@ -343,9 +370,11 @@ function drawCameras() {
             : "沒有指定相機，按「設定」選"
           : one.state === "error"
             ? cameraWords(one.error)
-            : one.state === "ok"
-              ? ""
-              : "開啟中";
+            : one.state !== "ok"
+              ? "開啟中"
+              : showsPictures()
+                ? ""
+                : "沒有顯示畫面，照樣錄影";
     const live = !again && one?.state === "ok";
     side.textContent = live ? `${one.recording != null ? "錄影 " : ""}${one.note ? cameraWords(one.note) : `${one.fps} fps`}` : "";
     const where = live && one.port ? `USB 孔 ${one.port}，序號 ${one.serial || "不明"}` : "";
@@ -389,7 +418,7 @@ function drawTrials() {
           return `<li class="${level}${app.review?.name === t.trial ? " front" : ""}">
             <button type="button" class="open" data-open="${esc(t.trial)}" title="${esc(bad.join("\n") || t.trial)}">
               <i></i><time>${new Date(t.at * 1000).toLocaleTimeString("zh-TW", { hour12: false, hour: "2-digit", minute: "2-digit" })}</time>
-              <span>${esc(titleOf(t))}<small>${num(t.seconds, 0)} 秒${bad.length ? `，${bad.length} 個警告` : ""}${t.note ? `，${esc(t.note)}` : ""}</small></span></button>
+              <span>${esc(titleOf(t))}<small>${num(t.seconds, 0)} 秒${bad.length ? `，${bad.length} 個警告` : ""}${Object.keys(t.videos ?? {}).length ? "" : "，沒有影像"}${t.note ? `，${esc(t.note)}` : ""}</small></span></button>
             <button type="button" class="quiet" data-keep="${esc(t.trial)}" data-kept="${!t.kept}" ${mayAct() ? "" : "disabled"}>${t.kept ? "丟掉" : "救回"}</button></li>`;
         })
         .join("")

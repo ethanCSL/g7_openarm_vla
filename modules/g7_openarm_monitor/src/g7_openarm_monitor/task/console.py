@@ -279,12 +279,7 @@ class Console:
         }
 
     def picture(self, name: str) -> bytes | None:
-        if name not in cameras.NAMES and name not in cameras.SPARES:
-            return None
-        try:
-            return (self._previews / f"{name}.jpg").read_bytes()
-        except OSError:
-            return None
+        return cameras.picture(name, self._previews)
 
     def close(self) -> None:
         """Whatever goes wrong with one of them, the programs are stopped."""

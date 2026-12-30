@@ -290,7 +290,7 @@ const server = {
   async watch(name, figure) {
     const img = figure.querySelector("img");
     for (;;) {
-      const on = app.console?.cameras?.[name]?.state === "ok" && !app.review && !placing.open && !document.hidden;
+      const on = app.console?.cameras?.[name]?.state === "ok" && showsPictures() && !app.review && !placing.open && !document.hidden;
       if (on) {
         const response = await fetch(`camera/${name}`).catch(() => null);
         if (response?.ok) await showPicture(img, await response.blob());

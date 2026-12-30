@@ -4,8 +4,9 @@
 
 A program of its own, so nothing here can delay the recorder or the monitor. The console
 starts it and writes ``start NAME`` and ``stop`` to its input; the live pictures and the
-status go through files in memory (PREVIEWS). cameras.yaml says which camera is where. Cameras
-that are plugged into another computer: remote_cameras.py.
+status go through files in memory (PREVIEWS). Pictures are only made while somebody looks at
+them, see picture(); the videos do not depend on it. cameras.yaml says which camera is where.
+Cameras that are plugged into another computer: remote_cameras.py.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ SPARES = tuple(f"spare_{i}" for i in range(1, 5))
 LOOKING_S = 15.0  # after the page has asked for the last time
 PREVIEWS = Path("/dev/shm" if Path("/dev/shm").is_dir() else "/tmp") / f"g7-cameras-{os.getuid()}"
 PREVIEW_HZ, PREVIEW_WIDTH, PREVIEW_QUALITY = 10.0, 480, 75
+WATCHED_S = 2.0  # after a picture has been asked for the last time
 RETRY_S = 3.0
 SILENT_S = 1.0
 
@@ -280,6 +282,27 @@ def store(path: Path, data: bytes) -> None:
     partial.replace(path)
 
 
+def picture(name: str, previews: Path = PREVIEWS) -> bytes | None:
+    """The newest one. Asking for it is also what makes the next ones come."""
+    if name not in NAMES and name not in SPARES:
+        return None
+    with contextlib.suppress(OSError):
+        (previews / "watched").touch()
+        return (previews / f"{name}.jpg").read_bytes()
+    return None
+
+
+def watched(previews: Path) -> bool:
+    """Whether somebody looks at the pictures. If not, there are none: a picture that is still
+    here when somebody looks again would be an old one."""
+    with contextlib.suppress(OSError):
+        if time.time() - (previews / "watched").stat().st_mtime < WATCHED_S:
+            return True
+    for path in previews.glob("*.jpg"):
+        path.unlink(missing_ok=True)
+    return False
+
+
 class Cameras:
     def __init__(
         self,
@@ -427,6 +450,8 @@ class Cameras:
     # --------------------------------------------------------------------- pictures
 
     def show(self) -> None:
+        if not watched(self._previews):
+            return
         for station in [*self.stations, *(s for _, s in self._spares.values())]:
             path = self._previews / f"{station.name}.jpg"
             if data := station.preview():
