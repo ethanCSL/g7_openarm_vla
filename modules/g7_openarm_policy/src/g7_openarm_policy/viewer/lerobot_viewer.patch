@@ -1,0 +1,372 @@
+diff --git a/next.config.ts b/next.config.ts
+index 48f3ee3..a602a31 100644
+--- a/next.config.ts
++++ b/next.config.ts
+@@ -15,6 +15,17 @@ const nextConfig: NextConfig = {
+   experimental: {
+     optimizePackageImports: ["react-icons", "recharts", "@huggingface/hub"],
+   },
++  // g7: one folder that runs without node_modules, and data only from where the page came from.
++  output: "standalone",
++  webpack: (config, { webpack }) => {
++    config.plugins.push(
++      new webpack.DefinePlugin({
++        "process.env.DATASET_URL":
++          '((typeof window === "undefined" ? "http://127.0.0.1" : window.location.origin) + "/files/datasets")',
++      }),
++    );
++    return config;
++  },
+   generateBuildId: () => packageJson.version,
+ };
+ 
+diff --git a/src/app/[org]/[dataset]/[episode]/episode-viewer.tsx b/src/app/[org]/[dataset]/[episode]/episode-viewer.tsx
+index 746924a..21d6a35 100644
+--- a/src/app/[org]/[dataset]/[episode]/episode-viewer.tsx
++++ b/src/app/[org]/[dataset]/[episode]/episode-viewer.tsx
+@@ -199,7 +199,12 @@ function AdvancedTabsMenu({
+   const buttonRef = useRef<HTMLButtonElement>(null);
+   const menuRef = useRef<HTMLDivElement>(null);
+   const { count: flaggedCount } = useFlaggedEpisodes();
+-  const tabs = ADVANCED_TABS.filter((t) => t.tab !== "hands" || handsAvailable);
++  // g7: annotations and the doctor need servers elsewhere, and the data stays on this computer
++  const tabs = ADVANCED_TABS.filter(
++    (t) =>
++      !["annotations", "doctor"].includes(t.tab) &&
++      (t.tab !== "hands" || handsAvailable),
++  );
+   const active = tabs.find((t) => t.tab === activeTab);
+ 
+   useEffect(() => {
+diff --git a/src/app/[org]/[dataset]/[episode]/fetch-data.ts b/src/app/[org]/[dataset]/[episode]/fetch-data.ts
+index 7ce826d..989fe25 100644
+--- a/src/app/[org]/[dataset]/[episode]/fetch-data.ts
++++ b/src/app/[org]/[dataset]/[episode]/fetch-data.ts
+@@ -1727,6 +1727,19 @@ function writeVector(
+   return false;
+ }
+ 
++/**
++ * g7: our recordings have gaps (NaN) while nothing arrived. One would turn every statistic over the
++ * episodes into NaN, so here, not in the charts, a gap holds the last value, or the next at the start.
++ */
++export function holdOverGaps(values: Float32Array, dim: number): void {
++  for (let i = dim; i < values.length; i++) {
++    if (Number.isNaN(values[i])) values[i] = values[i - dim];
++  }
++  for (let i = values.length - 1 - dim; i >= 0; i--) {
++    if (Number.isNaN(values[i])) values[i] = values[i + dim];
++  }
++}
++
+ /**
+  * Reads the action (and state) rows of the given episodes out of one data file, in a single pass
+  * over the row groups that hold them. An episode whose action rows cannot be read is left out.
+@@ -1789,6 +1802,11 @@ async function readEpisodeSeries(
+     },
+   );
+ 
++  for (const target of targets) {
++    holdOverGaps(target.actions, action.dim);
++    if (state && target.states) holdOverGaps(target.states, state.dim);
++  }
++
+   return targets
+     .filter((target) => target.actionRows === target.length)
+     .map((target) => ({
+diff --git a/src/components/data-recharts.tsx b/src/components/data-recharts.tsx
+index f62031b..a0f32b7 100644
+--- a/src/components/data-recharts.tsx
++++ b/src/components/data-recharts.tsx
+@@ -292,7 +292,7 @@ function ChartLegend({
+                     <span
+                       className={`text-xs font-mono tabular-nums ml-1 ${visibleKeys.includes(key) ? "text-accent-fg/80" : "text-fg-faint"}`}
+                     >
+-                      {typeof currentData[key] === "number"
++                      {Number.isFinite(currentData[key])
+                         ? currentData[key].toFixed(2)
+                         : "–"}
+                     </span>
+@@ -325,7 +325,7 @@ function ChartLegend({
+             <span
+               className={`text-xs font-mono tabular-nums ml-1 ${visibleKeys.includes(key) ? "text-accent-fg/80" : "text-fg-faint"}`}
+             >
+-              {typeof currentData[key] === "number"
++              {Number.isFinite(currentData[key])
+                 ? currentData[key].toFixed(2)
+                 : "–"}
+             </span>
+diff --git a/src/components/filtering-panel.tsx b/src/components/filtering-panel.tsx
+index b58d400..887a0e1 100644
+--- a/src/components/filtering-panel.tsx
++++ b/src/components/filtering-panel.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { useTrials } from "@/utils/trialNames";
+ import React, { useState, useMemo, useCallback } from "react";
+ import { useFlaggedEpisodes } from "@/context/flagged-episodes-context";
+ import type {
+@@ -770,6 +771,7 @@ function FlaggedIdsCopyBar({
+   const { flagged, count, clear, toggle } = useFlaggedEpisodes();
+   const [copied, setCopied] = useState(false);
+ 
++  const trials = useTrials(repoId);
+   const ids = useMemo(() => [...flagged].sort((a, b) => a - b), [flagged]);
+   const idStr = ids.join(", ");
+ 
+@@ -879,22 +881,16 @@ function FlaggedIdsCopyBar({
+           >
+             <polyline points="9 6 15 12 9 18" />
+           </svg>
+-          Delete the flagged episodes with the LeRobot CLI
++          Which recordings the flagged episodes are
+         </summary>
+         <div className="space-y-2.5 border-t border-line px-3 py-2">
+-          <p className="text-xs text-fg-muted">
+-            <a
+-              href="https://github.com/huggingface/lerobot"
+-              target="_blank"
+-              rel="noopener noreferrer"
+-              className="text-accent-fg underline"
+-            >
+-              lerobot-edit-dataset
+-            </a>{" "}
+-            removes them in place, or writes a filtered copy:
+-          </p>
+-          <pre className="text-xs text-fg-soft bg-[var(--bg)]/50 rounded px-2 py-1.5 overflow-x-auto select-all">{`# Delete episodes (modifies original dataset)\nlerobot-edit-dataset \\\n    --repo_id ${repoId} \\\n    --operation.type delete_episodes \\\n    --operation.episode_indices "[${ids.join(", ")}]"`}</pre>
+-          <pre className="text-xs text-fg-soft bg-[var(--bg)]/50 rounded px-2 py-1.5 overflow-x-auto select-all">{`# Delete episodes and save to a new dataset (preserves original)\nlerobot-edit-dataset \\\n    --repo_id ${repoId} \\\n    --new_repo_id ${repoId}_filtered \\\n    --operation.type delete_episodes \\\n    --operation.episode_indices "[${ids.join(", ")}]"`}</pre>
++          {/* g7: lerobot-edit-dataset cannot change our recordings. */}
++          {trials.note && (
++            <p className="text-xs text-fg-muted">{trials.note}</p>
++          )}
++          <pre className="text-xs text-fg-soft bg-[var(--bg)]/50 rounded px-2 py-1.5 overflow-x-auto select-all">
++            {ids.map((id) => trials.names[id] ?? `episode ${id}`).join("\n")}
++          </pre>
+         </div>
+       </details>
+     </div>
+@@ -922,7 +918,7 @@ function FilteringPanel({
+     <div className="w-full max-w-5xl mx-auto py-6 space-y-6">
+       <PageHeader
+         title="Filtering"
+-        description="Identify and flag problematic episodes for removal. Flagged episodes appear in the sidebar and can be exported as a CLI command."
++        description="Identify and flag problematic episodes for removal. Flagged episodes appear in the sidebar and are listed below with the names of their recordings."
+       />
+ 
+       <FlaggedIdsCopyBar
+diff --git a/src/components/side-nav.tsx b/src/components/side-nav.tsx
+index 087e40e..0873eed 100644
+--- a/src/components/side-nav.tsx
++++ b/src/components/side-nav.tsx
+@@ -2,6 +2,7 @@
+ 
+ import Link from "next/link";
+ import React, { useEffect, useMemo, useRef, useState } from "react";
++import { useTrials } from "@/utils/trialNames";
+ import { useFlaggedEpisodes } from "@/context/flagged-episodes-context";
+ 
+ import type { DatasetDisplayInfo } from "@/app/[org]/[dataset]/[episode]/fetch-data";
+@@ -101,6 +102,7 @@ const Sidebar: React.FC<SidebarProps> = ({
+     return () => window.removeEventListener("keydown", onKeyDown);
+   }, [isSmall, open]);
+   const { flagged, count, toggle } = useFlaggedEpisodes();
++  const { labels } = useTrials(datasetInfo.repoId);
+ 
+   const displayEpisodes = useMemo(() => {
+     if (!showFlaggedOnly || count === 0) return paginatedEpisodes;
+@@ -221,7 +223,7 @@ const Sidebar: React.FC<SidebarProps> = ({
+                         }}
+                         className="flex-1 text-left"
+                       >
+-                        Episode {episode}
++                        {labels[episode] ?? `Episode ${episode}`}
+                       </button>
+                       <button
+                         onClick={() => toggle(episode)}
+@@ -242,7 +244,7 @@ const Sidebar: React.FC<SidebarProps> = ({
+                         onClick={closeDrawer}
+                         className="flex-1 text-left"
+                       >
+-                        Episode {episode}
++                        {labels[episode] ?? `Episode ${episode}`}
+                       </Link>
+                       <button
+                         onClick={() => toggle(episode)}
+diff --git a/src/components/stats-panel.tsx b/src/components/stats-panel.tsx
+index f809546..350e6da 100644
+--- a/src/components/stats-panel.tsx
++++ b/src/components/stats-panel.tsx
+@@ -538,7 +538,7 @@ function StatsPanel({
+     <div className="w-full max-w-5xl mx-auto py-6 space-y-6">
+       <PageHeader
+         title="Statistics"
+-        description={`What ${datasetInfo.repoId} holds: its size, how long its episodes run, its tasks, cameras and features.`}
++        description={`What ${decodeURIComponent(datasetInfo.repoId)} holds: its size, how long its episodes run, its tasks, cameras and features.`}
+       />
+ 
+       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+diff --git a/src/components/ui.tsx b/src/components/ui.tsx
+index f48c25e..167bf28 100644
+--- a/src/components/ui.tsx
++++ b/src/components/ui.tsx
+@@ -2,6 +2,7 @@
+ 
+ import React from "react";
+ import Link from "next/link";
++import { useTrials } from "@/utils/trialNames";
+ import { useFlaggedEpisodes } from "@/context/flagged-episodes-context";
+ import { setTheme, useTheme } from "@/utils/theme";
+ 
+@@ -326,32 +327,21 @@ export function EpisodeHeader({
+   repoId: string;
+   episodeId: number;
+ }) {
++  const { names } = useTrials(repoId);
+   return (
+     <div className="flex items-center gap-4">
+-      <a
+-        href="https://github.com/huggingface/lerobot"
+-        target="_blank"
+-        rel="noopener noreferrer"
+-        className="block shrink-0 opacity-90 hover:opacity-100 transition-opacity"
+-      >
+-        {/* eslint-disable-next-line @next/next/no-img-element */}
+-        <img
+-          src="https://github.com/huggingface/lerobot/raw/main/media/readme/lerobot-logo-thumbnail.png"
+-          alt="LeRobot Logo"
+-          className="w-24"
+-        />
++      {/* g7: back to the list of recordings. The Hub knows nothing of a dataset on this computer. */}
++      <a href="/" className="btn shrink-0">
++        ← 所有資料
+       </a>
+       <div className="min-w-0">
+-        <a
+-          href={`https://huggingface.co/datasets/${repoId}`}
+-          target="_blank"
+-          rel="noopener noreferrer"
+-          className="text-fg hover:text-accent-fg transition-colors"
+-        >
+-          <p className="text-base font-medium truncate">{repoId}</p>
+-        </a>
+-        <p className="text-[10px] uppercase tracking-wide text-fg-faint mt-0.5 tabular">
+-          Episode · {episodeId}
++        <p className="text-base font-medium truncate">
++          {/* g7: task names may be Chinese */}
++          {decodeURIComponent(repoId)}
++        </p>
++        <p className="text-[10px] tracking-wide text-fg-faint mt-0.5 tabular">
++          EPISODE · {episodeId}
++          {names[episodeId] ? ` · ${names[episodeId]}` : ""}
+         </p>
+       </div>
+     </div>
+diff --git a/src/utils/dataProcessing.ts b/src/utils/dataProcessing.ts
+index a4375b8..9b68363 100644
+--- a/src/utils/dataProcessing.ts
++++ b/src/utils/dataProcessing.ts
+@@ -37,7 +37,10 @@ export function groupRowBySuffix(
+ 
+   for (const [suffix, group] of Object.entries(suffixGroups)) {
+     const keys = Object.keys(group);
+-    if (keys.length === 1) {
++    if (keys.length === 1 && /.\../.test(suffix)) {
++      // g7: "left_torque_Nm.3" says enough, and only a name of its own gets a line color of its own
++      result[suffix] = group[keys[0]];
++    } else if (keys.length === 1) {
+       // Use the full original name as the key
+       const fullName = `${keys[0]}${CHART_CONFIG.SERIES_NAME_DELIMITER}${suffix}`;
+       result[fullName] = group[keys[0]];
+@@ -194,6 +197,32 @@ export function flattenScaleGroups(
+     });
+ }
+ 
++/**
++ * g7: one chart per part of the robot. Names such as "left_arm.3" say which chart they belong to,
++ * so 80 signals of similar size are not dealt out to charts six at a time. A pose's x, y, z and its
++ * rotation have different units and get a chart each.
++ *
++ * @returns null when most names have no such prefix: another dataset, grouped by scale as usual
++ */
++export function groupByName(numericKeys: string[]): string[][] | null {
++  const charts = new Map<string, string[]>();
++  let dotted = 0;
++  for (const key of numericKeys) {
++    const suffix = key.split(CHART_CONFIG.SERIES_NAME_DELIMITER).pop() ?? key;
++    const dot = suffix.lastIndexOf(".");
++    if (dot > 0) dotted += 1;
++    const part = suffix.slice(dot + 1);
++    const chart =
++      dot > 0
++        ? suffix.slice(0, dot) + (/^r\d\d$/.test(part) ? " rotation" : "")
++        : suffix.replace(/^(left|right)_/, "");
++    const keys = charts.get(chart);
++    if (keys) keys.push(key);
++    else charts.set(chart, [key]);
++  }
++  return dotted * 2 > numericKeys.length ? [...charts.values()] : null;
++}
++
+ /**
+  * Complete pipeline to process chart data into organized groups
+  * Combines all the above functions into a single pipeline
+@@ -208,6 +237,8 @@ export function processChartDataGroups(
+ ): string[][] {
+   // 1. Build suffix groups
+   const numericKeys = seriesNames.filter((k) => k !== "timestamp");
++  const named = groupByName(numericKeys);
++  if (named) return named;
+   const suffixGroupsMap = buildSuffixGroupsMap(numericKeys);
+   const suffixGroups = Object.values(suffixGroupsMap);
+ 
+diff --git a/src/utils/trialNames.ts b/src/utils/trialNames.ts
+new file mode 100644
+index 0000000..2e6a324
+--- /dev/null
++++ b/src/utils/trialNames.ts
+@@ -0,0 +1,30 @@
++"use client";
++
++import { useEffect, useState } from "react";
++import { buildVersionedUrl } from "./versionUtils";
++
++/** g7: per episode the recording it was made from, and a short label for the list. */
++export type Trials = { names: string[]; labels: string[]; note: string };
++
++const NONE: Trials = { names: [], labels: [], note: "" };
++const known = new Map<string, Promise<Trials>>();
++
++/** `meta/trials.json`, which our own server adds to a dataset. Without it, episodes keep their numbers. */
++export function useTrials(repoId: string): Trials {
++  const [trials, setTrials] = useState(NONE);
++  useEffect(() => {
++    let current = true;
++    let pending = known.get(repoId);
++    if (!pending) {
++      pending = fetch(buildVersionedUrl(repoId, "", "meta/trials.json"))
++        .then((r) => (r.ok ? (r.json() as Promise<Trials>) : NONE))
++        .catch(() => NONE);
++      known.set(repoId, pending);
++    }
++    pending.then((t) => current && setTrials(t));
++    return () => {
++      current = false;
++    };
++  }, [repoId]);
++  return trials;
++}
+diff --git a/node_modules/@huggingface/lerobot/dist/browser/index.mjs b/node_modules/@huggingface/lerobot/dist/browser/index.mjs
+index 5bce5ac..78911ba 100644
+--- a/node_modules/@huggingface/lerobot/dist/browser/index.mjs
++++ b/node_modules/@huggingface/lerobot/dist/browser/index.mjs
+@@ -598,7 +598,8 @@ function seriesWidth(rows, key) {
+   var _a;
+   const first = (_a = rows[0]) == null ? void 0 : _a[key];
+   if (Array.isArray(first)) {
+-    return first.length > 0 && toNumber2(first[0]) !== void 0 ? first.length : void 0;
++    // g7: a signal that begins with a gap (NaN) is a signal all the same
++    return first.length > 0 && (typeof first[0] === "number" || toNumber2(first[0]) !== void 0) ? first.length : void 0;
+   }
+   return toNumber2(first) === void 0 ? void 0 : 1;
+ }
