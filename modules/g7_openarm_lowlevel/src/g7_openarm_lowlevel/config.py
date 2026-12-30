@@ -10,6 +10,7 @@ from g7_openarm_config import BaseConfig, DDSConfig
 
 MAX_POSE_SPEED = 0.3  # rad/s
 DEFAULT_POSE_SPEED = 0.2  # rad/s
+MAX_GIVE_UP = 1.0  # s; nobody expects arms that stood still for longer to move by themselves
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +26,11 @@ class LowLevelConfig(BaseConfig):
     base_max_acceleration: tuple[float, ...]
     base_max_jerk: tuple[float, ...]
     dds: DDSConfig
+    # Seconds without a new WBC command before the arms and wheels are brought to a stop ...
     wbclowcmd_timeout: float = 0.05
+    # ... and before tracking ends, so that it takes a new `wbc start`. In between, the next
+    # command goes on where the last one stopped: a busy computer misses one now and then.
+    wbclowcmd_give_up: float = 0.5
     # Joint speed [rad/s] of the `pose` moves (at most MAX_POSE_SPEED).
     pose_max_speed: float = DEFAULT_POSE_SPEED
 
@@ -42,6 +47,12 @@ class LowLevelConfig(BaseConfig):
 
         if not math.isfinite(self.wbclowcmd_timeout) or self.wbclowcmd_timeout <= 0:
             raise ValueError("lowlevel.wbclowcmd_timeout must be positive and finite")
+
+        if not self.wbclowcmd_timeout <= self.wbclowcmd_give_up <= MAX_GIVE_UP:
+            raise ValueError(
+                "lowlevel.wbclowcmd_give_up must be between wbclowcmd_timeout and "
+                f"{MAX_GIVE_UP} s, got {self.wbclowcmd_give_up}"
+            )
 
         if not (
             math.isfinite(self.pose_max_speed) and 0.0 < self.pose_max_speed <= MAX_POSE_SPEED
@@ -141,6 +152,7 @@ class LowLevelConfig(BaseConfig):
             },
             lowstate_timeout=float(section["lowstate_timeout"]),
             wbclowcmd_timeout=float(section.get("wbclowcmd_timeout", 0.05)),
+            wbclowcmd_give_up=float(section.get("wbclowcmd_give_up", 0.5)),
             pose_max_speed=float(section.get("pose_max_speed", DEFAULT_POSE_SPEED)),
             base_max_velocity=tuple(map(float, section["base_max_velocity"])),
             base_max_acceleration=tuple(map(float, section["base_max_acceleration"])),

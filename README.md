@@ -99,8 +99,10 @@ where they are relative to the base while it drives.
 If WBC stops sending commands for `[lowlevel].wbclowcmd_timeout` (default
 50 ms), lowlevel ramps the base down to zero speed within
 `[lowlevel].base_max_acceleration` and `base_max_jerk`, decelerates the arms and
-retains the last head and gripper position targets. `status` reports the stop reason.
-Use `wbc start` to resume. Loss of lowstate still suspends motor commands so
+retains the last head and gripper position targets. If the next command comes within
+`[lowlevel].wbclowcmd_give_up` (default 0.5 s) the arms go on from where they
+stopped, and `lowlevel.log` says how long the gap was. After that they hold: `status`
+reports the stop reason, and `wbc start` resumes. Loss of lowstate still suspends motor commands so
 the robot's hardware watchdog takes over. Each console run prints its log
 directory at startup.
 

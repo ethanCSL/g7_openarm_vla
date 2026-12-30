@@ -64,6 +64,9 @@ class LowLevelNode:
         self.reason = "startup"
         self.generation = 0
         self.latest_wbc: tuple[int, float, WBCLowCmd] | None = None
+        # Tracking, but stopped for want of a WBC command: when the last one came.
+        self.late_since: float | None = None
+        self.late_stops = 0
         self.hold_cmd = WBCLowCmd_default()
         # The console's `pose` commands (pose_mode.py); the pose file loads on first use.
         self.pose_stepper: PoseStepper | None = None
@@ -142,6 +145,7 @@ class LowLevelNode:
         self.mode = "HOLD"
         self.reason = reason
         self.unlocked = True
+        self.late_since = None
 
     def _operator_request(self, request, now, ready):
         command, argument = request
@@ -243,12 +247,28 @@ class LowLevelNode:
         ):
             if self.operator is not None:
                 self.mode = "TRACKING"
+            self._went_on(sample[1])
             return sample[2]
         if self.mode == "TRACKING":
+            if sample is not None and now - sample[1] <= config.wbclowcmd_give_up:
+                # Stopped just as on a hold; the next command of this run moves them again.
+                self.late_since = self.late_since or sample[1]
+                return self.hold_cmd
             self._hold("WBC command timeout")
         if self.mode == "AUTO" and sample is None:
             return self._own_command(t)
         return self.hold_cmd
+
+    def _went_on(self, received_at: float):
+        if self.late_since is None:
+            return
+        self.late_stops += 1
+        print(
+            f"lowlevel: stopped, no WBC command for {1000 * (received_at - self.late_since):.0f} ms; "
+            f"going on ({self.late_stops} so far)",
+            flush=True,
+        )
+        self.late_since = None
 
     def _own_command(self, t: float) -> WBCLowCmd:
         """Lowlevel-owned command: arms follow the start-up path, rest holds still."""

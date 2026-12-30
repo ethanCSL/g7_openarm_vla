@@ -73,6 +73,9 @@ def test_stalled_wbc_with_live_feedback(rig, manual):
         assert (hold.head, hold.left_gripper, hold.right_gripper) == (cmd.head, 0.3, 0.6)
 
         if manual:
+            clock.now += ll.config.wbclowcmd_give_up
+            node.lowstate_handle(state)
+            node.control_loop()
             assert node.mode == "HOLD" and node.reason == "WBC command timeout"
             node.tracking_handle(TrackingCommand(1, cmd))
             node.control_loop()
@@ -88,6 +91,50 @@ def test_stalled_wbc_with_live_feedback(rig, manual):
             node.wbclowcmd_handle(cmd)
         node.control_loop()
         assert controller.update.call_args.args[-1] is cmd
+
+
+def test_a_late_command_goes_on_by_itself(rig, capsys):
+    clock, controller, _, state = rig
+    ui, operator = Pipe()
+    with ui, operator:
+        node = ll.LowLevelNode(initial=False, operator=operator)
+        ui.send(("start", 1))
+        node.control_loop()
+        ui.recv()
+        cmd = velocity()
+        node.tracking_handle(TrackingCommand(1, cmd))
+        node.control_loop()
+
+        def tick(seconds):
+            clock.now += seconds
+            node.lowstate_handle(state)
+            node.control_loop()
+            return controller.update.call_args.args[-1]
+
+        # It stops as soon as before, and stays stopped until a command comes.
+        for _ in range(3):
+            stopped = tick(ll.config.wbclowcmd_timeout + 0.001)
+            assert stopped.dq_des == [0.0] * 14 and stopped.mobile == [0.0] * 3
+            assert (stopped.left_gripper, stopped.right_gripper) == (0.3, 0.6)
+            assert node.mode == "TRACKING"
+        # A command of another run does not count.
+        node.tracking_handle(TrackingCommand(2, cmd))
+        assert tick(0.01).dq_des == [0.0] * 14
+        later = velocity()
+        node.tracking_handle(TrackingCommand(1, later))
+        assert tick(0.0) is later
+        assert "no WBC command for 163 ms; going on (1 so far)" in capsys.readouterr().out
+        assert tick(0.01) is later
+        assert capsys.readouterr().out == ""
+
+        # The person's hold wins over a command that comes back.
+        tick(ll.config.wbclowcmd_timeout + 0.001)
+        ui.send(("hold", None))
+        tick(0.01)
+        assert ui.recv()[0] == "HOLD"
+        node.tracking_handle(TrackingCommand(1, velocity()))
+        assert tick(0.01).dq_des == [0.0] * 14
+        assert node.mode == "HOLD" and node.reason == "operator hold"
 
 
 def test_feedback_loss_suspends_output_and_latches_hold(rig):
