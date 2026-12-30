@@ -260,10 +260,14 @@ class Console:
             return None
 
     def close(self) -> None:
-        with self._lock:
-            if self.session.phase != IDLE:
-                self.session.finish()
-            if self.calibrator:
-                self.calibrator.close()
-            self.driver.close()
-        self.programs.close()
+        """Whatever goes wrong with one of them, the programs are stopped."""
+        try:
+            with self._lock:
+                if self.session.phase != IDLE:
+                    with contextlib.suppress(SessionError, ProgramError):  # e.g. no recorder
+                        self.session.finish()
+                if self.calibrator:
+                    self.calibrator.close()
+                self.driver.close()
+        finally:
+            self.programs.close()

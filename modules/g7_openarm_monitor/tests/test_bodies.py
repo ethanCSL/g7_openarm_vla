@@ -1,10 +1,17 @@
 """Choosing rigid bodies on the page: the driver's file, Motive's list, the driver again.
 Motive and the driver are pretended (fake_motive.py)."""
 
+import base64
+import http.client
+import json
+import os
+import re
 import signal
+import struct
 import subprocess
 import sys
 import time
+import zlib
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +21,7 @@ import pytest
 
 from g7_openarm_contact import config
 from g7_openarm_monitor import driver_file
-from g7_openarm_monitor.task import bodies, console, motive, programs, settings
+from g7_openarm_monitor.task import bodies, console, motive, programs, server, settings
 from g7_openarm_monitor.task.session import SessionError
 from g7_openarm_monitor.task.sources import LiveSource
 from g7_openarm_optitrack.config import OptiTrackConfig
@@ -23,24 +30,6 @@ HERE = Path(__file__).parent
 ROOT = HERE.parents[2]
 OPTI_DOMAIN = 92  # nothing else uses it
 ROLES = {"base": "base_link", "left": "openarm_left", "right": "openarm_right"}
-FILE = """mocap_optitrack_driver_node:
-  ros__parameters:
-    connection_type: "Unicast" # Unicast / Multicast
-    server_address: "127.0.0.1" # "192.168.112.1"
-    local_address: "127.0.0.1"
-    server_command_port: {port}
-    server_data_port: 1511
-    rb_parent_frame_name: "optitrack"
-    rigid_bodies:
-      1:
-        name: "base_link"
-      2:
-        name: openarm_left   # the gripper
-      3:
-        name: "openarm_right"
-      4:
-        name: "bolt"
-"""
 
 
 def wait(until, seconds=20.0):
@@ -55,7 +44,7 @@ def wait(until, seconds=20.0):
 
 
 def test_the_list_is_changed_and_nothing_else():
-    text = FILE.format(port=1510)
+    text = fake_motive.FILE.format(port=1510)
     assert driver_file.with_only(text, driver_file.rigid_bodies(text)) == text
     names = ["base_link", "openarm_left", "openarm_right", "nut", "big box"]
     changed = driver_file.with_only(text, names)
@@ -95,6 +84,20 @@ def test_motives_list_is_read_as_its_own_client_reads_it(version):
     assert [body.sz_name.decode() for body in theirs.rigid_body_list] == names
 
 
+def test_the_labs_motive_leaves_out_the_sizes():
+    model = zlib.decompress(base64.b64decode(fake_motive.REAL_MODEL))
+    there = ["base_link", "box", "openarm_left", "openarm_right"]
+    assert motive.rigid_bodies(model, (4, 5)) == there
+    motives = fake_motive.Motive(there, version=(4, 5), packs=(4, 0))
+    try:
+        assert motive.ask("127.0.0.1", motives.port, "127.0.0.1") == there
+    finally:
+        motives.close()
+    for cut in (3, 60, 200, 700):
+        with pytest.raises((ValueError, struct.error)):
+            motive.rigid_bodies(model[:cut], (4, 5))
+
+
 def test_motive_is_asked_again_when_a_question_gets_lost():
     there = fake_motive.Motive(["base_link", "nut"], deaf=1)
     try:
@@ -126,27 +129,10 @@ class Lab:
     def __init__(self, folder, monkeypatch, live):
         self.live = live
         self.motive = fake_motive.Motive([*ROLES.values(), "bolt", "nut", "my-box"])
-        install = folder / "ws/install"
-        share = install / "mocap_optitrack_driver/share/mocap_optitrack_driver"
-        name = "mocap_optitrack_driver_params.yaml"
-        self.source = folder / "ws/src/x/mocap_optitrack_driver/config" / name
-        self.installed = share / "config" / name
-        for path in (self.source, self.installed):
-            path.parent.mkdir(parents=True)
-            path.write_text(FILE.format(port=self.motive.port))
-        # As the real one: started by Python, and beside the file that it reads.
-        self.ros2 = install / "mocap_optitrack_driver/bin/ros2"
-        self.ros2.parent.mkdir()
-        (share.parents[1] / "bin/ros2").write_text(
-            f"#!{sys.executable}\n" + (HERE / "fake_motive.py").read_text()
-        )
-        self.ros2.chmod(0o755)
-        (share / "motive.txt").write_text("\n".join(self.motive.bodies))
-        (install / "setup.bash").write_text(f'export PATH="{self.ros2.parent}:$PATH"\n')
-
+        made = fake_motive.Workspace(folder, self.motive)
+        self.source, self.installed, self.ros2 = made.source, made.installed, made.ros2
         asked = settings.load(ROOT / "console.toml")
-        mocap = replace(asked.mocap, setup=(str(install / "setup.bash"),))
-        asked = replace(asked, mocap=mocap)
+        asked = replace(asked, mocap=replace(asked.mocap, setup=(str(made.setup),)))
         self.elsewhere = {}
         # Never a driver that really runs on this computer.
         find = programs._elsewhere
@@ -170,10 +156,10 @@ class Lab:
             asked, self.programs, folder / "rec", folder / "r.json", bodies=self.bodies
         )
 
-    def other_terminal(self):
-        command = [str(self.ros2), "launch", "mocap_optitrack_driver", "optitrack2.launch.py"]
+    def other_terminal(self, *command):
+        driver = [str(self.ros2), "launch", "mocap_optitrack_driver", "optitrack2.launch.py"]
         env = self.programs._env("mocap", {})
-        other = subprocess.Popen(command, env=env, start_new_session=True)
+        other = subprocess.Popen(command or driver, env=env, start_new_session=True)
         self.elsewhere[other.pid] = other
         return other
 
@@ -287,6 +273,127 @@ def test_a_driver_that_does_not_let_go_is_told(lab, monkeypatch):
         lab.act("restart")
         wait(lambda: not lab.state()["busy"])
     assert "Ctrl+C" in lab.state()["problem"] and lab.programs.outside("mocap")
+
+
+def test_a_driver_that_is_left_over_ends_when_the_console_starts(lab):
+    lab.programs.end_leftover_mocap()
+    assert lab.programs.state()["mocap"]["other"] is None  # none runs
+    other = lab.other_terminal()
+    wait(lambda: lab.heard() == ["bolt"])
+    lab.programs.end_leftover_mocap()
+    assert other.wait(5) == 0
+    state = lab.programs.state()["mocap"]
+    assert state["state"] == "off" and state["other"]["state"] == "ended"
+    assert abs(state["other"]["since"] - time.time()) < 30
+    lab.programs.start("mocap")
+    assert lab.programs.state()["mocap"]["other"] is None
+
+
+def test_a_driver_that_something_records_with_goes_on(lab, tmp_path):
+    other = lab.other_terminal()
+    wait(lambda: lab.heard() == ["bolt"])
+    script = tmp_path / "task_monitor.py"
+    script.write_text("import sys; print(flush=True); sys.stdin.read()")
+    recorder = subprocess.Popen(
+        [sys.executable, script, "record"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    recorder.stdout.readline()
+    lab.elsewhere[recorder.pid] = recorder
+    lab.programs.end_leftover_mocap()
+    kept = lab.programs.state()["mocap"]
+    assert kept["state"] == "outside" and other.poll() is None
+    assert kept["other"]["state"] == "kept" and kept["other"]["users"] == ["錄檔程式"]
+    lab.console.act({"action": "stop", "program": "mocap"})  # the person knows better
+    assert other.wait(5) == 0
+    wait(lambda: lab.programs.state()["mocap"] == {"state": "off", "other": None})
+
+
+def test_the_setting_leaves_a_driver_alone(lab):
+    other = lab.other_terminal()
+    asked = lab.programs.settings
+    lab.programs.settings = replace(asked, mocap=replace(asked.mocap, end_others=False))
+    lab.programs.end_leftover_mocap()
+    state = lab.programs.state()["mocap"]
+    assert state["state"] == "outside" and state["other"] is None and other.poll() is None
+
+
+def test_a_driver_that_ignores_ctrl_c_is_asked_more_firmly(lab, monkeypatch):
+    monkeypatch.setattr(programs, "LET_GO_S", 1.0)
+    script = "import signal, time; signal.signal(2, signal.SIG_IGN); time.sleep(60)"
+    other = lab.other_terminal(sys.executable, "-c", script, "launch", "mocap_optitrack_driver")
+    time.sleep(0.5)
+    lab.programs.end_leftover_mocap()
+    assert other.wait(1) == -signal.SIGTERM
+    assert lab.programs.state()["mocap"]["other"]["state"] == "ended"
+
+
+# ------------------------------------------------------ the end of the console
+
+
+@pytest.fixture
+def page(tmp_path):
+    """The real console as a program of its own, with the pretended driver running."""
+    there = fake_motive.Motive([*ROLES.values(), "bolt"])
+    made = fake_motive.Workspace(tmp_path, there)
+    for name in ("config.toml", "contact_data.toml", "console.toml", "scripts", "modules"):
+        (tmp_path / name).symlink_to(ROOT / name)
+    env = dict(os.environ, OMP_NUM_THREADS="1", G7_PRETENDED_DRIVER=str(tmp_path))
+    env["G7_PRETENDED_QUIT_S"] = "2"
+    domains = (str(OPTI_DOMAIN - 1), str(OPTI_DOMAIN))
+    run = [sys.executable, "-u", HERE / "run_live.py", *domains, "console", "--port", "0"]
+    command = [made.ros2, "launch", "mocap_optitrack_driver", "optitrack2.launch.py"]
+    left = subprocess.Popen(
+        command, env=env | {"ROS_DOMAIN_ID": domains[1]}, start_new_session=True
+    )
+    console = subprocess.Popen(
+        run, cwd=tmp_path, stdout=subprocess.PIPE, text=True, env=env, start_new_session=True
+    )
+    lines = iter(console.stdout.readline, "")
+    port, key = next(m.groups() for x in lines if (m := re.search(r":(\d+)/#key=(\S+)", x)))
+    assert left.wait(20) == 0  # nobody at this page could have stopped it
+
+    def do(**asked):
+        line = http.client.HTTPConnection("127.0.0.1", int(port), timeout=10)
+        line.request("POST", "/do", json.dumps(asked), {server.KEY_HEADER: key})
+        assert line.getresponse().status == 200
+
+    def drivers():
+        return [
+            int(p.name)
+            for p in Path("/proc").glob("[0-9]*")
+            if str(made.ros2) in (words := programs._words(int(p.name))) and "launch" in words
+        ]
+
+    do(action="start", program="mocap")
+    wait(drivers)
+    yield SimpleNamespace(process=console, do=do, drivers=drivers)
+    for pid in drivers():
+        os.kill(pid, signal.SIGKILL)
+    console.kill()
+    console.wait()
+    console.stdout.close()
+    there.close()
+
+
+def test_the_driver_ends_with_a_console_that_is_killed(page):
+    time.sleep(1.0)  # it handles signals by now
+    page.process.kill()
+    wait(lambda: not page.drivers(), 10)
+
+
+@pytest.mark.parametrize("again", [signal.SIGINT, signal.SIGHUP])
+def test_asked_twice_to_end_the_console_still_stops_everything(page, again):
+    page.do(action="start", program="arms")
+    time.sleep(1.0)
+    page.process.send_signal(signal.SIGINT)
+    for _ in range(3):
+        time.sleep(0.2)
+        page.process.send_signal(again)
+    assert page.process.wait(40) == 0
+    assert not page.drivers()
 
 
 def test_what_the_page_may_not_ask_for(lab):

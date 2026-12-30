@@ -120,7 +120,7 @@ const ARM_MODES = { HOLD: "停住", HOME: "回初始姿勢", POSE: "移到指定
 const PROGRAMS = {
   robot: { name: "手臂硬體", where: "Thor", asks: "馬達會上力", option: ["mode", { "": "照設定檔", "base-only": "只開底盤" }] },
   arms: { name: "手臂控制", asks: "手臂會動", option: ["script", { "real_vr.py": "VR 遙操作", "real.py": "滑鼠拖曳" }] },
-  mocap: { name: "OptiTrack" },
+  mocap: { name: "OptiTrack", asks: "會結束別處開的驅動" },
   cameras: { name: "相機" },
   recorder: { name: "錄檔" },
   link: { name: "網路檢查" },
@@ -228,6 +228,7 @@ function sure(button) {
 function runProgram(name, button) {
   const one = app.console.programs[name];
   if (one.state === "running") return act({ action: "stop", program: name });
+  if (one.state === "outside") return sure(button) && act({ action: "stop", program: name });
   if (name === "robot" && !one.startable) return showOutput(name);
   if (!sure(button)) return;
   const { select } = programs[name];
@@ -249,16 +250,18 @@ function drawPrograms(snap) {
       el.select.hidden = on || one.state === "outside" || (name === "robot" && !one.startable);
     }
     const { go } = el;
+    // Only the OptiTrack driver of another terminal can be ended here: it moves nothing.
+    const theirs = name === "mocap" && one.state === "outside";
     if (!go.classList.contains("asking")) {
       const manual = name === "robot" && !one.startable;
-      go.textContent = one.state === "stopping" ? "停止中" : on ? "停止" : manual ? "怎麼開" : name === "link" ? "檢查" : "啟動";
-      if (!on && !manual && PROGRAMS[name].asks) go.dataset.sure = "再按一次";
+      go.textContent = one.state === "stopping" ? "停止中" : on || theirs ? "停止" : manual ? "怎麼開" : name === "link" ? "檢查" : "啟動";
+      if (theirs || (["robot", "arms"].includes(name) && !on && !manual)) go.dataset.sure = "再按一次";
       else delete go.dataset.sure;
     }
     // Data that arrive although nothing was started here come from another terminal or computer.
     const elsewhere = ["robot", "mocap"].includes(name) && one.state !== "running" && one.state !== "stopping" && level === "good";
-    go.hidden = one.state === "outside" || elsewhere;
-    go.disabled = (!mayAct() && !(name === "robot" && !one.startable)) || one.state === "stopping";
+    go.hidden = !theirs && (one.state === "outside" || elsewhere);
+    go.disabled = (theirs && one.other?.state === "ending") || (!mayAct() && !(name === "robot" && !one.startable)) || one.state === "stopping";
     if (name === "arms") {
       el.li.querySelector(".commands").hidden = one.state !== "running" || !one.status;
       for (const b of el.li.querySelectorAll("[data-arms]"))

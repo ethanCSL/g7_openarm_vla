@@ -16,6 +16,7 @@ See modules/g7_openarm_monitor/README.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import signal
 import sys
@@ -61,6 +62,15 @@ def _terminal_closed(number: int, frame: object) -> None:
     raise KeyboardInterrupt
 
 
+def _still_stopping(number: int, frame: object) -> None:
+    """Asked again while it stops its programs: leaving now would leave the rest running."""
+    if number == signal.SIGHUP:
+        sys.stdout = sys.stderr = open(os.devnull, "w")  # noqa: SIM115
+        return
+    with contextlib.suppress(OSError):
+        os.write(1, b"\nstill stopping what the page started, please wait\n")
+
+
 def _run(monitor: Monitor, args: argparse.Namespace, console: Console | None = None) -> None:
     task, server = serve(monitor, args.host, args.port, console)
     print(monitor.source.describe())
@@ -77,6 +87,8 @@ def _run(monitor: Monitor, args: argparse.Namespace, console: Console | None = N
         print("other computers on this network can open it too, with this computer's address")
     if args.open:
         webbrowser.open(url)
+    if console:  # not before: with the port taken, another console is in use
+        threading.Thread(target=console.programs.end_leftover_mocap, daemon=True).start()
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGHUP, _terminal_closed)
     try:
@@ -84,6 +96,8 @@ def _run(monitor: Monitor, args: argparse.Namespace, console: Console | None = N
     except KeyboardInterrupt:
         print()
     finally:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, _still_stopping)
         if console:
             console.close()
         server.shutdown()

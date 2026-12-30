@@ -17,8 +17,11 @@ class MocapSettings:
     setup: tuple[str, ...]
     launch: tuple[str, ...]
     off_mm: float
+    end_others: bool
 
     def __post_init__(self) -> None:
+        if not isinstance(self.end_others, bool):
+            raise ValueError("console.toml: mocap.end_others must be true or false")
         if not isinstance(self.off_mm, int | float) or self.off_mm <= 0:
             raise ValueError(f"console.toml: mocap.off_mm must be positive, got {self.off_mm!r}")
 

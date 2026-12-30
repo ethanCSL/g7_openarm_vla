@@ -151,6 +151,7 @@ def make(folder: Path, task: str = "bolt", held_by: str = "left", seed: int = 1)
     ws = folder / "mocap_ws" / "install"
     console = (REPOSITORY / "console.toml").read_text()
     console = replace(console, "mocap", "setup", f'["{ws / "setup.bash"}"]')
+    console = replace(console, "mocap", "end_others", "false")  # it may be the real one
     console = replace(console, "robot", "ssh", '"pretended-thor"')
     console = replace(console, "robot", "directory", f'"{folder / "thor"}"')
 

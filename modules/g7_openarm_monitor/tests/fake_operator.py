@@ -1,5 +1,6 @@
 """Answers like the operator console of scripts/real_vr.py, and moves nothing. Tests only."""
 
+import os
 import sys
 import time
 
@@ -32,4 +33,5 @@ while True:
             print(line.strip())
         case ["source", source]:
             print(f"Selected {source}. ready")
+time.sleep(float(os.environ.get("G7_PRETENDED_QUIT_S", "0")))  # as the arms come to rest
 print("stopped", flush=True)

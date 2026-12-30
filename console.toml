@@ -12,6 +12,9 @@ launch = ["mocap_optitrack_driver", "optitrack2.launch.py"]
 # Warn when OptiTrack sees a gripper this far [mm] from where the joint angles put it: a marker
 # was knocked, a joint zero is off, or the calibration is old.
 off_mm = 30
+# When the console starts, end an OptiTrack driver that already runs on this computer: left over,
+# or of another terminal. Never one that a recorder or another console uses. false = only show it.
+end_others = true
 
 [robot]
 # scripts/real_robot.py on the robot computer (Thor), and the camera program where the cameras are

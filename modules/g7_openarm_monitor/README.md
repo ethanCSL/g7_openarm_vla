@@ -259,6 +259,19 @@ uv run scripts/task_monitor.py cameras
 - Thor 的終端機已經開著 `real_robot.py` 時，頁面不會再開第二個，要先到那個終端機按 `Ctrl+C`。
 - 輸出留在 Thor 的 `logs/console/robot.log` 與 `cameras.log`。
 
+### 背景裡的 OptiTrack 驅動
+
+操作台啟動時會檢查這台電腦有沒有別處開的 OptiTrack 驅動，**有就自動關掉**，並在「Mocap 剛體」說明關掉了幾點開的。
+之後在「程式」按啟動，就由操作台自己管。
+
+- 別的操作台、`task_monitor.py record`、`contact_data.py record` 或 `optitrack.py` 正在用它時不會關，只會提示。
+- 操作台開著之後才在別處開的驅動不會自動關，在「程式」按兩次停止就能關掉。
+- 不想自動關的話，把 `console.toml` 的 `[mocap] end_others` 改成 `false`。
+- 只處理 OptiTrack 驅動。手臂硬體和手臂控制不會自動關。
+
+操作台自己開的驅動會跟著操作台結束，操作台被強制結束也一樣。按 `Ctrl+C` 後要等手臂停好才會關完，最久約半分鐘，
+中途再按一次不會讓它提早離開。
+
 ### 新增或移除剛體
 
 驅動只送出列在它設定檔裡的剛體。在「Mocap 剛體」按「新增或移除」，頁面會讀出 Motive 現在有的剛體，
@@ -269,6 +282,7 @@ uv run scripts/task_monitor.py cameras
   名稱會變成 ROS 2 的 topic，不合的話驅動會整個停擺，所以頁面不收，請先在 Motive 改名。
 - 剛在 Motive 建好的剛體，按「重新讀取」就會出現。
 - 讀不到 Motive 的名單時一樣可以輸入名稱。Motive 裡沒有的，驅動啟動後頁面會說是哪一個。
+- Motive 3.5（NatNet 4.5）的回應格式和文件寫的不同，已經用實驗室那台的回應測過。
 - 驅動開在別的終端機時，設定會先存好，再由你決定：按兩次讓頁面結束那邊的並重開，或自己到那裡按 `Ctrl+C`。
 - 名單寫在 `mocap_optitrack_driver_params.yaml` 的 `rigid_bodies:`，原始碼和安裝好的那份都會改，不必 `colcon build`。
   改之前的版本留在旁邊的 `.yaml.before`。

@@ -38,9 +38,27 @@ async function saveChoice() {
 
 // ------------------------------------------------------------------ the words
 
+// A driver that ran already when the console started, or that would not end.
+function otherDriver(other) {
+  if (!other) return [];
+  const { state, users } = other;
+  const it = `在別處執行的 OptiTrack 驅動${other.since ? `（${startedAt(other.since)} 開的）` : ""}`;
+  if (state === "ending") return [[`正在關掉${it}，等幾秒`, "info"]];
+  if (state === "ended") return [[`操作台啟動時關掉了${it}。要用 mocap 時，在「程式」按 OptiTrack 的啟動。`, "info"]];
+  if (state === "kept" && users.length) return [[`${users.join("、")}正在用${it}，所以沒有自動關掉。確定不用了，可以在「程式」停止它。`, "info"]];
+  if (state === "failed") return [[other.why, "warning"]];
+  return [];
+}
+
+function startedAt(seconds) {
+  const at = new Date(seconds * 1000);
+  const day = at.toDateString() === new Date().toDateString() ? {} : { month: "numeric", day: "numeric" };
+  return at.toLocaleString("zh-TW", { ...day, hour12: false, hour: "2-digit", minute: "2-digit" });
+}
+
 // What still has to happen before the driver sends what is listed: [text, level, button].
 function driverNote(b) {
-  const lines = [];
+  const lines = otherDriver(app.console.programs.mocap.other);
   if (b.problem) lines.push([b.problem, "warning"]);
   if (b.busy) lines.push(["程式正在重啟，等幾秒", "info"]);
   else if (b.behind && driverIs() === "outside")

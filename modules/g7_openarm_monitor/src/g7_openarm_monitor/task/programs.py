@@ -3,7 +3,8 @@
 The page names a program and picks from its options; every command line is made here, so a
 browser cannot run anything else. Programs that run in a terminal already are found and
 shown, and left alone: whoever started them stops them. The OptiTrack driver is the one
-exception, when the person at the page asks for it: it moves nothing.
+exception, since it moves nothing: one that runs when the console starts is ended, unless
+something records with it, and the page can end one at any time.
 
 None of these is a safety device. The emergency stop of the robot is its own hardware.
 """
@@ -41,6 +42,17 @@ BASE_MODE = "base-only"
 SSH_FAILED = 255  # ssh's own exit code: no connection, or one that broke
 SEEK_S = 10.0  # how often the robot computer is tried again then
 LET_GO_S = 12.0  # the OptiTrack driver of another terminal ends within this
+# In front of a program that would run on without the console. The console holds the other end of
+# this pipe, and loses it however it ends, also when it is killed. The number of a process group
+# is not given away while this one is still in it.
+LEASH = """(
+  trap '' INT
+  cat > /dev/null
+  kill -INT $$
+  sleep 15
+  kill -KILL -- -$$
+) <&0 > /dev/null 2>&1 &
+"""
 OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
     # mode: instead of general.control_mode of config.toml, which "" keeps.
     "arms": {
@@ -77,6 +89,12 @@ ARM_SCRIPTS = (
     "joint_sweep.py",
     "zero_check.py",
 )
+# What else on this computer records what the OptiTrack driver sends: script -> its commands.
+LISTENERS = {
+    "task_monitor.py": {"console": "另一個操作台", "record": "錄檔程式"},
+    "contact_data.py": {"record": "contact_data.py"},
+    "optitrack.py": {"static": "optitrack.py", "dynamic": "optitrack.py"},
+}
 _ARM_STATUS = re.compile(
     r"(?P<mode>\w+) \| source=(?P<source>\S+) \((?P<ready>.*)\) \| WBC age=(?P<age>.+?) \| "
     r"feedback=(?P<feedback>\w+) \| last stop=(?P<stop>.*)"
@@ -231,6 +249,11 @@ def _elsewhere(own: set[int]) -> dict[str, dict[int, str]]:
         if not names[0].startswith("python"):
             names = names[:1]
         rest = set(words)
+        for script in LISTENERS.keys() & set(names):
+            for command in LISTENERS[script].keys() & rest:
+                if int(entry.name) != os.getpid():
+                    listener = {int(entry.name): LISTENERS[script][command]}
+                    found.setdefault("listener", {}).update(listener)
         if script := next((n for n in names if n in ARM_SCRIPTS), None):
             kind, what = "arms", script
         elif "real_robot.py" in names:
@@ -270,6 +293,27 @@ def _began(pid: int) -> float:
     return time.time() - up + ticks / os.sysconf("SC_CLK_TCK")
 
 
+def _end(asked: list[int], gone: list[int]) -> None:
+    """Asks OptiTrack drivers to end, more firmly the second time, until all of ``gone`` are."""
+    for number, seconds in ((signal.SIGINT, LET_GO_S), (signal.SIGTERM, LET_GO_S / 3)):
+        for pid in asked:
+            with contextlib.suppress(ProcessLookupError):
+                try:
+                    os.kill(pid, number)
+                except PermissionError as e:
+                    raise ProgramError(
+                        "OptiTrack 驅動是這台電腦的另一個使用者開的，這一頁關不掉"
+                    ) from e
+        until = time.monotonic() + seconds
+        while gone and time.monotonic() < until:
+            time.sleep(0.2)
+            gone = [pid for pid in gone if DRIVER in " ".join(_words(pid))]
+        if not gone:
+            return
+        asked = gone
+    raise ProgramError("別處的 OptiTrack 驅動沒有結束，請到它的終端機按 Ctrl+C")
+
+
 class Programs:
     def __init__(self, settings: ConsoleSettings, opti_domain: int, logs: Path) -> None:
         self.settings, self._opti_domain = settings, opti_domain
@@ -285,6 +329,8 @@ class Programs:
         self._scanned = 0.0
         self._robot_missed, self._robot_sought = False, 0.0
         self._robot_over: Child | None = None
+        # An OptiTrack driver that somebody else started, and what became of it.
+        self._other: dict[str, Any] | None = None
 
     # -------------------------------------------------------------- commands
 
@@ -316,7 +362,8 @@ class Programs:
                 if not Path(path).is_file():
                     raise ProgramError(f"找不到 {path}，請檢查 console.toml 的 [mocap]")
             script = "".join(f"source {shlex.quote(path)}\n" for path in setup)
-            return ["bash", "-c", f"{script}exec ros2 launch {shlex.join(mocap.launch)}"]
+            start = f"exec ros2 launch {shlex.join(mocap.launch)} < /dev/null"
+            return ["bash", "-c", script + LEASH + start]
         if not self.settings.robot.ssh:
             raise ProgramError("console.toml 的 [robot] ssh 還沒填，請到 Thor 上啟動")
         return over_ssh(self.settings.robot, self._remote_start(chosen["mode"]))
@@ -417,6 +464,8 @@ class Programs:
             if name in self._outside:
                 raise ProgramError(f"{self._outside_is(name)} 已經在別的終端機執行")
             self._launch(name, command, options or {})
+            if name == "mocap":
+                self._other = None
 
     def _launch(self, name: str, command: list[str], options: dict[str, str]) -> None:
         log = self._logs / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
@@ -432,6 +481,10 @@ class Programs:
 
     def stop(self, name: str) -> None:
         """Returns once it is gone, which takes the arms' console up to half a minute."""
+        if name == "mocap" and self.outside(name):
+            self._end_other_mocap()
+            self._other = None
+            return
         with self._lock:
             child = self._children.get(name)
             if child is None or child.code is not None:
@@ -457,25 +510,39 @@ class Programs:
             raise ProgramError("真機電腦上的 real_robot.py 還沒結束，請到那台電腦的終端機停掉它")
 
     def take_over_mocap(self) -> None:
-        """Ends the OptiTrack driver of another terminal as Ctrl+C there does, and starts it
-        here. Returns once that is done."""
+        """Ends the OptiTrack driver of another terminal, and starts it here."""
+        self._end_other_mocap()
+        self.start("mocap")
+
+    def end_leftover_mocap(self) -> None:
+        """As the console starts: a driver that runs already has nobody at this page who could
+        stop it. What records with it is not interrupted."""
+        with self._lock:
+            self._look(force=True)
+            if "mocap" not in self._outside or not self.settings.mocap.end_others:
+                return
+            users = sorted(set(self._outside.get("listener", {}).values()))
+            self._other = {"state": "kept", "users": users, "since": self.since("mocap")}
+        if not users:
+            with contextlib.suppress(ProgramError):  # the page says it
+                self._end_other_mocap()
+
+    def _end_other_mocap(self) -> None:
+        """As Ctrl+C in its terminal does. Returns once it is gone."""
         with self._lock:
             self._look(force=True)
             there = [*self._outside.get("mocap", {})]
-        launchers = [pid for pid in there if _launches_mocap(_words(pid))]
-        for pid in launchers or there:  # a launcher ends what it launched
-            with contextlib.suppress(ProcessLookupError):
-                try:
-                    os.kill(pid, signal.SIGINT)
-                except PermissionError as e:
-                    raise ProgramError("驅動是別的使用者開的，請到那個終端機按 Ctrl+C") from e
-        until = time.monotonic() + LET_GO_S
-        while there and time.monotonic() < until:
-            time.sleep(0.2)
-            there = [pid for pid in there if DRIVER in " ".join(_words(pid))]
-        if there:
-            raise ProgramError("別的終端機的驅動沒有結束，請到那個終端機按 Ctrl+C")
-        self.start("mocap")
+            other: dict[str, Any] = {"state": "ending", "since": self.since("mocap")}
+            self._other = other  # until one is started here, which may be sooner than below
+        try:
+            launchers = [pid for pid in there if _launches_mocap(_words(pid))]
+            _end(launchers or there, there)  # a launcher ends what it launched
+        except ProgramError as e:
+            other |= {"state": "failed", "why": str(e)}
+            raise
+        with self._lock:
+            self._look(force=True)
+            other |= {"state": "ended"}
 
     def close(self) -> None:
         """The console ends: stop what it started, the robot computer's program excepted."""
@@ -590,6 +657,10 @@ class Programs:
             if self.running("arms"):
                 out["arms"]["status"] = self.arm_status
             out["robot"]["startable"] = bool(self.settings.robot.ssh)
+            stayed = self._other and self._other["state"] in ("kept", "failed")
+            if stayed and out["mocap"]["state"] != "outside":
+                self._other = None  # it has ended by itself
+            out["mocap"]["other"] = self._other
             return out
 
     def output(self, name: str) -> list[str]:

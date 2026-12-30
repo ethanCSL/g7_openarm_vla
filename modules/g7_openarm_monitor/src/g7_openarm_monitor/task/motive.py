@@ -13,7 +13,8 @@ import struct
 import time
 
 CONNECT, SERVER_INFO, REQUEST_MODEL, MODEL = 0, 1, 4, 5
-MARKER_SET, RIGID_BODY = 0, 1
+MARKER_SET, RIGID_BODY, LAST_KIND = 0, 1, 9  # up to assets (5); some more may come
+SIZED = (4, 1)
 AGAIN_S = 0.5  # a datagram can get lost
 _HEAD = struct.Struct("<HH")  # message, bytes behind this
 _INT = struct.Struct("<i")
@@ -45,14 +46,26 @@ class _Reader:
 
 
 def rigid_bodies(model: bytes, version: tuple[int, int]) -> list[str]:
-    """The names in a NAT_MODELDEF message, as NatNet of this version packs it. Motive lists
-    marker sets and rigid bodies before everything else."""
+    """The names in a NAT_MODELDEF message of a Motive that speaks this version of NatNet. Since
+    4.1 every part tells its size, but not to somebody who has not said that they know of it:
+    Motive 3.5 (NatNet 4.5) answers ``ask`` as 4.0 did."""
+    if version >= SIZED:
+        with contextlib.suppress(ValueError, struct.error):
+            return _names(model, version)
+        version = (4, 0)
+    return _names(model, version)
+
+
+def _names(model: bytes, version: tuple[int, int]) -> list[str]:
+    """Motive lists marker sets and rigid bodies before everything else."""
     names = []
     data = _Reader(model)
     for _ in range(data.number()):
         kind = data.number()
+        if not 0 <= kind <= LAST_KIND:
+            raise ValueError(f"no part is of kind {kind}")
         end = None
-        if version >= (4, 1):
+        if version >= SIZED:
             size = data.number()
             end = data.at + size
         if kind == RIGID_BODY:
@@ -83,7 +96,7 @@ def _rest_of_a_body(data: _Reader, version: tuple[int, int]) -> None:
 
 def ask(server: str, port: int = 1510, local: str = "", seconds: float = 2.0) -> list[str]:
     """The names of Motive's rigid bodies. ``local``: this computer's address on its network."""
-    # Zeros behind the name: the version of NatNet that Motive speaks by itself.
+    # Zeros behind the name, where newer clients write the version of NatNet that they know.
     hello = _HEAD.pack(CONNECT, 270) + b"Ping".ljust(270, b"\0")
     question = _HEAD.pack(REQUEST_MODEL, 0)
     version: tuple[int, int] | None = None
