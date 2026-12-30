@@ -40,6 +40,7 @@ FAULTS = {
     "quest": "the Quest stops sending",
     "robot": "Thor stops sending, as if the cable were pulled",
     "motor": "one motor on the CAN bus does not answer",
+    "imu": "the base's IMU is not plugged in",
     "jam": "the parts jam on the way in",
     "weight": "no fault: a weight hangs on a gripper (left or right, kg)",
 }

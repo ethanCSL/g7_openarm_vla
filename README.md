@@ -20,16 +20,23 @@ uv run scripts/sim.py
 
 ## Robot DDS configuration
 
-Edit [config.py](modules/g7_openarm_config/src/g7_openarm_config/config.py) to set
-`DEFAULT_DOMAIN_ID`, `DEFAULT_INTERFACE`, or the topic names in `Topics`.
-The defaults are domain `0` and interface `lo` for a single computer. The
-robot and controller must use the same domain and topic names. Restart both
-launchers after changing these settings.
+[`network.yaml`](network.yaml) names the network card that each computer uses
+for the robot's network. The same file goes on every computer: a program takes
+the first card of the list that exists on its own computer, so nothing has to be
+typed in front of a command. Add a line for another computer, with the name that
+`ip -br addr` shows. A computer with none of these cards uses `lo`, i.e. only
+itself. Programs that need the robot's network then stop and say so.
 
-A deployment can override either default using `[dds]` in `config.toml`.
-For the interface, `G7_DDS_INTERFACE` takes precedence over TOML and Python,
-so each computer can select its own Ethernet card. OptiTrack's external ROS
-domain is configured separately under `[optitrack]`.
+`G7_DDS_INTERFACE=<card>` in front of a command still wins over the file, for one
+run. The simulations (`sim.py`, `sim_vr.py`, `sim_hommi.py`, `joint_sweep.py run
+--sim`) always start on `lo`, so that a simulated robot never sends commands to
+the real one. For another program that should talk to a simulation on a computer
+of the list, put `G7_DDS_INTERFACE=lo` in front.
+
+The domain is `0`. Change it with `[dds] domain_id` in `config.toml`, the same on
+both computers, and restart both launchers. The topic names are in
+[config.py](modules/g7_openarm_config/src/g7_openarm_config/config.py).
+OptiTrack's external ROS domain is configured separately under `[optitrack]`.
 
 `[dds] peers` makes the robot domain unicast. Otherwise unitree_sdk2py leaves
 CycloneDDS multicast on. Discovery then goes to 239.255.0.1, and so does the
@@ -81,9 +88,13 @@ for readiness or the cause of a loading failure, then use `wbc start`.
 HoMMI requires both arms and a local hardware interface for real deployment.
 VR and HoMMI launchers preselect their respective sources. In base-only mode
 choose `vr` or `keyboard`. During keyboard tracking, `drive w`, `s`, `a`, `d`,
-`q`, or `e` (each prefixed with `drive`) sends one 0.6-second pulse. When the
-arms are enabled together with the base, `keyboard` holds the hands where they
-are relative to the base while it drives.
+`q`, or `e` (each prefixed with `drive`) sends one 0.6-second pulse.
+`drive KEYS SHARE`, e.g. `drive wq 0.5`, says which keys are held at a share
+0 to 1 of the full joystick; it expires after 0.3 s, so whoever holds the keys
+repeats it. `drive -` lets go. The 底盤 tab of
+[the browser page](#operator-console-1) types these lines while keys are held.
+When the arms are enabled together with the base, `keyboard` holds the hands
+where they are relative to the base while it drives.
 
 If WBC stops sending commands for `[lowlevel].wbclowcmd_timeout` (default
 50 ms), lowlevel ramps the base down to zero speed within
@@ -133,11 +144,16 @@ computer, as before.
    replace that connection. Check with `ping` in both directions.
 3. **Firewall.** If `systemctl is-active ufw` prints `active`, allow the wired
    NIC on that computer: `sudo ufw allow in on "$NIC"`.
-4. **Matching config.** The effective robot DDS domain and the `config.toml`
+4. **Network cards.** Write each computer's wired NIC into
+   [`network.yaml`](network.yaml), the same file on both computers.
+5. **Matching config.** The effective robot DDS domain and the `config.toml`
    values for `general.control_mode` and `general.head_enabled` must match on both computers; the
    controllers refuse to start when the hardware drives other joint groups.
+   `G7_CONTROL_MODE` stands in for `general.control_mode` for one run, e.g.
+   `G7_CONTROL_MODE=base-only` on both computers to drive the base alone;
+   `real_robot.py --base-only` is the same on Thor.
    Pick a `domain_id` that no other robot or ROS 2 machine on the network uses.
-5. **Unicast DDS.** Put both computers' wired addresses in `[dds] peers` of
+6. **Unicast DDS.** Put both computers' wired addresses in `[dds] peers` of
    `config.toml` on both computers, e.g.
    `peers = ["192.168.0.101", "192.168.0.102"]` for the controller and Thor (see
    [Robot DDS configuration](#robot-dds-configuration)). Keep the addresses
@@ -146,13 +162,12 @@ computer, as before.
 
 ### Run
 
-`G7_DDS_INTERFACE` selects the NIC DDS uses on each computer; it overrides
-`dds.interface`, which stays `lo` for a single computer.
+Each computer finds its network card in [`network.yaml`](#robot-dds-configuration).
 
 1. **Thor first.** It asks for sudo to set up the CAN interfaces.
 
    ```bash
-   G7_DDS_INTERFACE=enP3p6s0 uv run scripts/real_robot.py
+   uv run scripts/real_robot.py
    ```
 
    It prints `DDS domain 0: enP3p6s0, unicast peers ...` (with `[dds] peers`),
@@ -161,12 +176,14 @@ computer, as before.
    sends commands. With the base enabled it first checks the IMU and prints
    `[imu] ... -> PASS`.
 
+   To drive only the base, stop it and start it with `--base-only`. The arms'
+   motors are then left alone and hold their last target.
+
 2. **Controller, view only.** The first time, start the viewer: it applies no
    commands, so you can check the state safely.
 
    ```bash
-   NIC=enx7cc2c65314b0  # the controller computer's wired NIC, from `ip -br addr`
-   G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/viewer.py --remote-hardware
+   uv run scripts/viewer.py --remote-hardware
    ```
 
    It prints `waiting for the hardware (rt/lowstate) ...` until Thor answers, then
@@ -179,7 +196,7 @@ computer, as before.
    on the way (hardware ticks skipped) or the hardware itself paused.
 
    ```bash
-   G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/dds_link_check.py --minutes 10
+   uv run scripts/dds_link_check.py --minutes 10
    ```
 
 3. **Controller, commanding.** With the robot supported, run a controller
@@ -187,7 +204,7 @@ computer, as before.
    `control_base.py`.
 
    ```bash
-   G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/real_vr.py --remote-hardware
+   uv run scripts/real_vr.py --remote-hardware
    ```
 
    Lowlevel sends hold commands at startup. Enter `status` to check source readiness
@@ -209,12 +226,12 @@ the IMU check and `g7-imu-probe`.
 
 | Message | Cause and fix |
 | --- | --- |
-| `channel factory init error` when a launcher starts | DDS could not start on this computer. Check that `G7_DDS_INTERFACE` names an existing NIC exactly (case-sensitive) and that the NIC has an IPv4 address. If `/tmp/cdds.LOG` belongs to another user (`ls -l /tmp/cdds.LOG`), remove it with `sudo rm /tmp/cdds.LOG`. |
-| `DDS is bound to 'lo', which the other computer cannot reach` | `G7_DDS_INTERFACE` is not set. |
+| `channel factory init error` when a launcher starts | DDS could not start on this computer. Check that this computer's NIC in `network.yaml` has an IPv4 address (`ip -br addr`), and that `G7_DDS_INTERFACE`, if set, names an existing NIC exactly (case-sensitive). If `/tmp/cdds.LOG` belongs to another user (`ls -l /tmp/cdds.LOG`), remove it with `sudo rm /tmp/cdds.LOG`. |
+| `DDS is bound to 'lo', which the other computer cannot reach` | This computer has none of the NICs in `network.yaml`: the USB adapter is unplugged, or its name is missing there. The message says which. |
 | Controller keeps printing `waiting for the hardware` | Thor is not running, or the computers cannot reach each other: check `ping`, the firewall, the NIC names and that `dds.domain_id` matches. |
 | `waiting for the hardware` although `ping` works | One computer runs unicast DDS and the other multicast, or `[dds] peers` lists a wrong or changed address. Both launchers must print the same `unicast peers` line; `G7_DDS_PEERS=none` on both goes back to multicast. |
 | `rt/lowstate stopped` a few minutes after a start, `ping` fine, Thor still publishing | Multicast is being dropped (IGMP snooping without a querier, or the NIC). Set `[dds] peers` on both computers; `scripts/dds_link_check.py` shows the gaps. |
-| `the hardware drives [...] but this computer's config.toml expects [...]` | `general.control_mode` or `general.head_enabled` differ between the computers. |
+| `the hardware drives [...] but this computer's config.toml expects [...]` | `general.control_mode`, `G7_CONTROL_MODE` or `general.head_enabled` differ between the computers. |
 | Thor repeats `not applying rt/lowcmd, ... rad from its measured position` | The controller's arm targets are far from the real arms. Restart the controller launcher. |
 | Thor prints `IMU delivery check failed` and exits | Lower the IMU adapter's USB latency timer; see `modules/g7_openarm_hardware/README.md`. |
 
@@ -222,7 +239,7 @@ To test DDS on its own, run this on the computer that fails; it prints `DDS OK`
 when the NIC works:
 
 ```bash
-G7_DDS_INTERFACE=$NIC uv run python -c "from g7_openarm_config import dds_config; from g7_openarm_utils.unitree import ChannelFactoryInitialize; print(dds_config); ChannelFactoryInitialize(dds_config.domain_id, dds_config.interface); print('DDS OK')"
+uv run python -c "from g7_openarm_config import dds_config; from g7_openarm_utils.unitree import ChannelFactoryInitialize; print(dds_config); ChannelFactoryInitialize(dds_config.domain_id, dds_config.interface); print('DDS OK')"
 ```
 
 
@@ -239,7 +256,7 @@ the Motive PC streams to the controller computer over the same switch:
 
 ```bash
 # Thor
-G7_DDS_INTERFACE=enP3p6s0 uv run scripts/real_robot.py
+uv run scripts/real_robot.py
 
 # controller computer, terminal 1: OptiTrack driver (configures and activates itself)
 source /opt/ros/humble/setup.bash && source ~/test/mocap_ws/install/setup.bash
@@ -247,13 +264,11 @@ export ROS_DOMAIN_ID=23
 ros2 launch mocap_optitrack_driver optitrack2.launch.py
 
 # controller computer, terminal 2: something that moves the arms
-NIC=enx7cc2c65314b0  # the controller computer's wired NIC, from `ip -br addr`
-G7_DDS_INTERFACE=$NIC uv run scripts/real.py --remote-hardware
+uv run scripts/real.py --remote-hardware
 
 # controller computer, terminal 3
-NIC=enx7cc2c65314b0
-G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static --auto  # still poses (`pose next` in terminal 2): fit where the rigid bodies sit
-G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py dynamic        # live OptiTrack vs FK while the arms move
+uv run scripts/optitrack.py static --auto  # still poses (`pose next` in terminal 2): fit where the rigid bodies sit
+uv run scripts/optitrack.py dynamic        # live OptiTrack vs FK while the arms move
 uv run scripts/optitrack.py plot                                 # figures of the newest recording
 uv run scripts/optitrack.py solve --joint-offsets logs/optitrack/<time>-static.csv --no-default  # joint zero offsets
 ```
@@ -292,8 +307,8 @@ Quest and cameras and the real programs, without any hardware; see
 
 `scripts/task_monitor.py console` is a browser page for collecting data of any task: it
 starts and stops the OptiTrack driver, the cameras, the recorder and the arms' controller
-instead of one terminal each, calibrates the OptiTrack markers when they moved, records trials with LeRobot's keys, and shows the cameras,
-every rigid body that the OptiTrack driver publishes, and the arms. Its panels can be moved
+instead of one terminal each, calibrates the OptiTrack markers when they moved, drives the
+base alone while keys are held, records trials with LeRobot's keys, and shows the cameras, every rigid body that the OptiTrack driver publishes, and the arms. Its panels can be moved
 and resized. It is not a safety device. `live` only watches. Without a robot, open the page
 that `uv run scripts/task_monitor.py demo --out demo.html` writes; see
 [`modules/g7_openarm_monitor/README.md`](modules/g7_openarm_monitor/README.md).

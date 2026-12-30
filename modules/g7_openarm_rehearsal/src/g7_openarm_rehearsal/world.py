@@ -26,6 +26,7 @@ from g7_openarm_optitrack.gravity import tilt_quat
 from g7_openarm_real2sim import poses
 
 from .lab import ARMS, Faults, Lab, Places, places
+from .wheels import WHEELS
 
 HZ = 500
 TOLD_EVERY = 5  # steps between two reports of the truth
@@ -440,6 +441,7 @@ class World:
             "force": self.mating.force.tolist(),
             "torque": self.mating.torque.tolist(),
             "colliding": self.colliding(),
+            "base": WHEELS.pose.tolist(),
         }
 
 
@@ -472,6 +474,7 @@ class Running:
             with self.world.lock:
                 for _ in range(TOLD_EVERY):
                     self.world.step(jam)
+                WHEELS.step(TOLD_EVERY / HZ)
                 told = json.dumps(self.world.truth()).encode()
             for port in TRUTH_PORTS.values():
                 self._out.sendto(told, ("127.0.0.1", port))
@@ -503,6 +506,9 @@ class Truth:
         self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._socket.bind(("127.0.0.1", TRUTH_PORTS[who]))
         self._socket.settimeout(0.5)
+
+    def close(self) -> None:
+        self._socket.close()
 
     def next(self) -> dict | None:
         """The next report, None when none came for half a second."""

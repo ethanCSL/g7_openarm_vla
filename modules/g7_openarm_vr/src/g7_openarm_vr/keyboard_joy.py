@@ -13,12 +13,14 @@ held, so a key counts as held until its repeats stop arriving.
 
 from __future__ import annotations
 
+import math
 import os
 import select
 import sys
 import termios
 import time
 import tty
+from collections.abc import Iterable
 
 from unitree_sdk2py.core.channel import ChannelPublisher
 
@@ -44,6 +46,20 @@ KEY_AXES = {
     "e": ("rx", 1.0),
 }
 OPPOSITE = {"w": "s", "s": "w", "a": "d", "d": "a", "q": "e", "e": "q"}
+
+
+def joystick(keys: Iterable[str], share: float = 1.0) -> dict[str, float]:
+    """The joystick that all held keys together stand for, at a share of its full way.
+
+    Opposite keys cancel out, and going diagonally is no faster than straight on.
+    """
+    axes = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0}
+    for key in set(keys):
+        axis, value = KEY_AXES[key]
+        axes[axis] += value
+    way = max(1.0, math.hypot(axes["lx"], axes["ly"]))
+    axes["lx"], axes["ly"] = axes["lx"] / way, axes["ly"] / way
+    return {axis: share * value for axis, value in axes.items()}
 
 
 class HeldKeys:

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Sequence
 
 from .base import BaseConfig
+from .config import CONTROL_MODE_ENV
 from .parsing import parse_bool
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +70,8 @@ class GeneralConfig(BaseConfig):
                 section.get("head_enabled", False),
                 field="general.head_enabled",
             ),
-            control_mode=section.get("control_mode", "wbc"),
+            control_mode=os.environ.get(CONTROL_MODE_ENV, "").strip().casefold()
+            or section.get("control_mode", "wbc"),
             initial_pos_raw=initial_pos_raw,
             initial_pos={
                 "L1": initial_pos_raw[0],

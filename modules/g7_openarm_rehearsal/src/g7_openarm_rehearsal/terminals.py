@@ -149,6 +149,14 @@ class Page:
         except urllib.error.HTTPError as e:
             return json.loads(e.read())["problem"]
 
+    def keys(self, **asked: Any) -> dict[str, Any]:
+        """Which keys are held to drive the base, as the page says many times a second."""
+        request = urllib.request.Request(
+            f"{self._address}/keys", json.dumps(asked).encode(), {"X-Console-Key": self._key}
+        )
+        with urllib.request.urlopen(request, timeout=5) as answer:
+            return json.loads(answer.read())
+
     def must(self, action: str, **more: Any) -> None:
         if problem := self.do(action, **more):
             raise Failed(f"the page refuses {action} {more}: {problem}")

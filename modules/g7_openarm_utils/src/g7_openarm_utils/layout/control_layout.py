@@ -4,22 +4,24 @@ from g7_openarm_config import general_config
 
 from .enums import ControlMode, Joint
 
+# A name that is no mode would switch every joint off without a word.
+_MODE = ControlMode.parse(general_config.control_mode)
 
-BASE_ENABLED = general_config.control_mode in (
+BASE_ENABLED = _MODE in (
     ControlMode.WBC,
     ControlMode.BASE_ONLY,
     ControlMode.LEFT_ARM,
     ControlMode.RIGHT_ARM,
 )
 
-LEFT_ARM_ENABLED = general_config.control_mode in (
+LEFT_ARM_ENABLED = _MODE in (
     ControlMode.WBC,
     ControlMode.ARM_ONLY,
     ControlMode.LEFT_ARM,
     ControlMode.LEFT_ARM_ONLY,
 )
 
-RIGHT_ARM_ENABLED = general_config.control_mode in (
+RIGHT_ARM_ENABLED = _MODE in (
     ControlMode.WBC,
     ControlMode.ARM_ONLY,
     ControlMode.RIGHT_ARM,

@@ -27,7 +27,15 @@ RESIDUAL_HELP = (
     "residual success|failure|time: end this run and write into its log how it went"
 )
 
+DRIVE_KEYS = "wsadqe"
 KEY_HOLD_S = 0.6  # length of one `drive` pulse
+# `drive KEYS SHARE` says which keys are held, over and over: this long after the last time the
+# base stops, whatever happened to whoever says it.
+HELD_FOR_S = 0.3
+DRIVE_HELP = (
+    "keyboard source: drive w/s/a/d/q/e (one timed pulse) | drive KEYS SHARE (all the keys held "
+    f"now, for {HELD_FOR_S:g} s, at a share 0..1 of the joystick) | drive - (no key)"
+)
 
 
 def _worker(module, function, kwargs, log):
@@ -49,13 +57,14 @@ def _stop(process):
         process.join()
 
 
-def keyboard_source(target_topic, joy_topic, ready, axes):
-    """Line-mode keyboard drive. A pulse expires even if the console stalls."""
+def keyboard_source(target_topic, joy_topic, ready, held):
+    """Drives as the keys in ``held`` say: (bits of DRIVE_KEYS, share of the joystick, until
+    when). They expire even if the console stalls."""
     from g7_openarm_config import dds_config
     from g7_openarm_idl import VRJoy
     from g7_openarm_mujoco.mujoco_node import load_hand_default_pose
     from g7_openarm_utils import ChannelFactoryInitialize, build_pub
-    from g7_openarm_vr.keyboard_joy import KEY_AXES
+    from g7_openarm_vr.keyboard_joy import joystick
 
     ChannelFactoryInitialize(dds_config.domain_id, dds_config.interface)
     target = load_hand_default_pose()
@@ -63,13 +72,10 @@ def keyboard_source(target_topic, joy_topic, ready, axes):
     joys = build_pub(joy_topic, VRJoy)
     ready.set()
     while True:
-        with axes.get_lock():
-            key, timestamp = axes[:]
-        joy = VRJoy(0.0, 0.0, 0.0, 0.0)
-        if key and time.monotonic() - timestamp < KEY_HOLD_S:
-            field, direction = KEY_AXES[chr(int(key))]
-            setattr(joy, field, 0.5 * direction)
-        joys.Write(joy)
+        with held.get_lock():
+            bits, share, until = held[:]
+        keys = [key for i, key in enumerate(DRIVE_KEYS) if int(bits) >> i & 1]
+        joys.Write(VRJoy(**joystick(keys if time.monotonic() < until else "", share)))
         targets.Write(target)
         time.sleep(0.02)
 
@@ -91,7 +97,7 @@ class Console:
         self.display = self.ctx.Array("c", 16)
         self.display.value = b"mujoco"
         self.run_number = self.ctx.Value("q", 0)
-        self.axes = self.ctx.Array("d", [0, 0])
+        self.held = self.ctx.Array("d", [0, 0, 0])  # keys: see keyboard_source
         self.generation = 0
         self.selected = None
         self.posing = False  # a `pose` move is running; report when it ends
@@ -178,10 +184,33 @@ class Console:
             raise RuntimeError("lowlevel did not enter HOLD")
         self.stop_tracking()
 
+    def hold_keys(self, keys, share=0.0, seconds=0.0):
+        """What the keyboard source sends from now on, for this long."""
+        bits = sum(1 << DRIVE_KEYS.index(key) for key in set(keys))
+        with self.held.get_lock():
+            self.held[:] = (bits, share, time.monotonic() + seconds)
+
+    def drive(self, words):
+        match words:
+            case ["-"]:
+                self.hold_keys("")
+            case [key] if len(key) == 1 and key in DRIVE_KEYS:
+                self.hold_keys(key, 0.5, KEY_HOLD_S)
+            case [keys, share] if set(keys) <= set(DRIVE_KEYS):
+                try:
+                    share = float(share)
+                except ValueError:
+                    share = -1.0
+                if 0.0 <= share <= 1.0:
+                    self.hold_keys(keys, share, HELD_FOR_S)
+                else:
+                    print("The share of the joystick is between 0 and 1")
+            case _:
+                print(DRIVE_HELP)
+
     def stop_tracking(self):
         self.run_number.value = 0
-        with self.axes.get_lock():
-            self.axes[:] = (0, 0)
+        self.hold_keys("")
         _stop(self.wbc)
         self.wbc = None
 
@@ -223,7 +252,7 @@ class Console:
             )
             if name == "keyboard":
                 self.provider = self.spawn(
-                    name, "operator_console", "keyboard_source", axes=self.axes, **kwargs
+                    name, "operator_console", "keyboard_source", held=self.held, **kwargs
                 )
             elif self.base_only:
                 self.provider = self.spawn(name, "real_base", "run_vr_joy", **kwargs)
@@ -349,7 +378,7 @@ class Console:
             case ["help"]:
                 print(HELP, "| sources:", ", ".join(self.sources))
                 if "keyboard" in self.sources:
-                    print("keyboard source: drive w/s/a/d/q/e (one timed pulse)")
+                    print(DRIVE_HELP)
                 if not self.base_only:
                     print(POSE_HELP)
                     print(RESIDUAL_HELP)
@@ -409,11 +438,11 @@ class Console:
                             generation=self.generation,
                         )
                         print("WAITING for fresh tracking commands")
-            case ["drive", key] if (
-                self.selected == "keyboard" and self.wbc and key in tuple("wsadqe")
-            ):
-                with self.axes.get_lock():
-                    self.axes[:] = (ord(key), time.monotonic())
+            case ["drive", *words] if self.selected == "keyboard":
+                if self.wbc:
+                    self.drive(words)
+                elif len(words) != 2 and words != ["-"]:  # those come many times a second
+                    print("The base does not drive now: wbc start")
             case []:
                 pass
             case _:

@@ -84,7 +84,7 @@ function drawCollect() {
   const MAIN = { idle: "開始收資料", recording: `結束這次<kbd>${KEYS.next}</kbd>`, reset: `現在開始<kbd>${KEYS.next}</kbd>` };
   put(main, MAIN[phase] ?? "請稍候");
   const can = mayAct();
-  main.disabled = !can || busy;
+  main.disabled = !can || busy || (idle && driverBusy());
   $("redo").disabled = !can || phase === "starting" || !(phase === "recording" || phase === "saving" || session.last);
   put($("redo"), `${phase === "recording" ? "重錄這次" : "重錄上次"}<kbd>${KEYS.redo}</kbd>`);
   $("pause").disabled = !can || idle;
@@ -117,7 +117,7 @@ function press(what) {
 
 const ARM_MODES = { HOLD: "停住", HOME: "回初始姿勢", POSE: "移到指定姿勢", WAITING: "等待跟隨", TRACKING: "跟隨中", ACTIVE: "跟隨中" };
 const PROGRAMS = {
-  robot: { name: "手臂硬體", where: "Thor" },
+  robot: { name: "手臂硬體", where: "Thor", option: ["mode", { "": "照設定檔", "base-only": "只開底盤" }] },
   arms: { name: "手臂控制", moves: true, option: ["script", { "real_vr.py": "VR 遙操作", "real.py": "滑鼠拖曳" }] },
   mocap: { name: "OptiTrack" },
   cameras: { name: "相機", option: ["head", { realsense: "頭部 D435i", zed2: "頭部 ZED 2" }] },
@@ -130,13 +130,14 @@ function programNote(name, one, snap) {
   const { streams, recorder } = snap;
   const ended = one.state === "failed" ? `已結束（代碼 ${one.code}）：${one.line}` : "";
   if (name === "robot")
-    return streams.state.level < 2 ? [`${streams.state.hz} Hz`, "good"] : [ended || "沒有訊號", one.state === "off" ? "off" : "bad"];
+    return streams.state.level < 2 ? [`${streams.state.hz} Hz${snap.drives?.join() === "base" ? "，只開底盤" : ""}`, "good"] : [ended || "沒有訊號", one.state === "off" ? "off" : "bad"];
   if (name === "arms") {
     if (one.state === "outside") return [`${one.what}，在別的終端機`, "good"];
     if (one.state === "running") {
       const s = one.status;
       if (!s) return [one.line || "啟動中", "wait"];
       const ready = s.ready === "ready" ? "" : "，裝置還沒就緒";
+      if (one.options.script === "control_base.py") return [`底盤，${{ TRACKING: "跟著按鍵", HOLD: "停住" }[s.mode] ?? "準備中"}`, "good"];
       return [`${ARM_MODES[s.mode] ?? s.mode}，${s.source === "vr" ? "VR" : s.source}${ready}`, ready ? "wait" : "good"];
     }
     return [ended || "沒有開啟", ended ? "bad" : "off"];
@@ -238,7 +239,7 @@ function drawPrograms(snap) {
     el.state.title = text;
     const on = one.state === "running" || one.state === "stopping";
     if (el.select) {
-      el.select.hidden = on || one.state === "outside";
+      el.select.hidden = on || one.state === "outside" || (name === "robot" && !one.startable);
       if (name === "cameras" && !el.select.dataset.chosen) el.select.value = app.console.head;
     }
     const { go } = el;
@@ -254,7 +255,7 @@ function drawPrograms(snap) {
     if (name === "arms") {
       el.li.querySelector(".commands").hidden = one.state !== "running" || !one.status;
       for (const b of el.li.querySelectorAll("[data-arms]"))
-        b.disabled = !mayAct() || (calibrating() && b.dataset.arms !== "hold");
+        b.disabled = !mayAct() || ((calibrating() || driverBusy()) && b.dataset.arms !== "hold");
     }
   }
 }
@@ -395,6 +396,7 @@ function setupConsole() {
     if (field) field.value = value ?? "";
   }
   setupCalibrate();
+  setupDrive();
   $("settings").addEventListener("change", () => store.set("session", sessionSettings()));
   // Each task has its own list of bodies that it needs.
   $("settings").elements.task.addEventListener("change", (e) => mayAct() && act({ action: "task", task: e.target.value }));
@@ -419,7 +421,7 @@ function consoleKey(e) {
   const session = app.console?.session;
   if (!session || !mayAct() || e.repeat || $("output").open) return false;
   const key = e.key.toLowerCase();
-  if (key === "h") {
+  if (key === "h" || e.code === "KeyH" || (key === "escape" && driverBusy())) {
     if (app.console.programs.arms.state === "running") act({ action: "arms", command: "hold" });
     return true;
   }
@@ -434,6 +436,7 @@ function consoleKey(e) {
 function drawConsole(snap) {
   drawCollect();
   drawCalibrate();
+  drawDrive(snap);
   drawPrograms(snap);
   drawTrials();
 }

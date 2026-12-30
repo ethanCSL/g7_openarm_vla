@@ -1,7 +1,8 @@
+import time
 from unittest.mock import Mock
 
 import pytest
-from operator_console import Console
+from operator_console import HELD_FOR_S, Console
 
 
 @pytest.mark.parametrize("source", ["vr", "hommi", "policy"])
@@ -125,3 +126,35 @@ def test_a_dead_residual_correction_stops_the_arms(tmp_path, monkeypatch):
     console.check_workers()
     assert "hold" in asked
     assert console.residual is None and not console.residual_files
+
+
+def test_drive_says_which_keys_are_held_and_for_how_long(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("operator_console.BASE_ENABLED", True)
+    console = Console(sim=True, remote=False, replay=None)
+    monkeypatch.setattr(console, "spawn", lambda *_, **__: Mock())
+    monkeypatch.setattr(console, "request", lambda *_: ("HOLD", "", None, "", True))
+
+    def held(line):
+        console.execute(line)
+        bits, share, until = console.held[:]
+        return int(bits), share, round(until - time.monotonic(), 1)
+
+    console.select("keyboard")
+    assert held("drive w 1")[0] == 0  # nothing follows it yet
+    assert capsys.readouterr().out.count("does not drive") == 0  # said ten times a second
+    console.execute("drive w")
+    assert "wbc start" in capsys.readouterr().out
+    console.ready.set()
+    console.execute("wbc start")
+    assert held("drive w") == (0b1, 0.5, 0.6)  # one pulse
+    assert held("drive wq 1") == (0b10001, 1.0, HELD_FOR_S)
+    assert held("drive ds 0.25") == (0b1010, 0.25, HELD_FOR_S)
+    capsys.readouterr()
+    for wrong in ("drive x", "drive wx 1", "drive w 2", "drive w nan", "drive w x", "drive"):
+        assert held(wrong)[:2] == (0b1010, 0.25)
+        assert capsys.readouterr().out
+    assert held("drive -")[0] == 0
+    held("drive w 1")
+    console.stop_tracking()
+    assert console.held[0] == 0

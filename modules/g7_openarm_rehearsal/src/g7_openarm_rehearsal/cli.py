@@ -26,7 +26,10 @@ from .byhand import SECONDS, begin
 from .lab import FAULTS, TASKS, read_faults, set_faults
 
 FOLDER = Path("logs") / "rehearsal"
-CHAINS = ("poses", "again", "guided", "sweep", "parts", "weights", "trials", "data", "faults")
+CHAINS = (
+    *("poses", "again", "guided", "sweep", "parts"),
+    *("weights", "trials", "data", "faults", "drive"),
+)
 
 
 def cmd_setup(args: argparse.Namespace) -> None:

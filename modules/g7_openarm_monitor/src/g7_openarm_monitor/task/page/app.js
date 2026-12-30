@@ -251,6 +251,19 @@ const server = {
       return "監控程式沒有回應";
     }
   },
+  async keys(asked) {
+    try {
+      const response = await fetch("keys", {
+        method: "POST",
+        headers: { "X-Console-Key": app.key ?? "" },
+        body: JSON.stringify(asked),
+        signal: AbortSignal.timeout(ANSWER_MS),
+      });
+      return response.ok ? response.json() : null;
+    } catch {
+      return null; // the base stops by itself when nothing is said
+    }
+  },
   async output(name) {
     const response = await fetch(`output/${name}`).catch(() => null);
     return response?.ok ? response.json() : ["讀不到輸出"];
@@ -323,6 +336,7 @@ $("events").addEventListener("click", (e) => {
   if (at) stopAt(Number(at.dataset.time));
 });
 document.addEventListener("keydown", (e) => {
+  if (driveKey(e)) return e.preventDefault();
   if (e.target.closest("select, input, textarea, dialog") || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target.closest("button") && (e.key === " " || e.key === "Enter")) return;
   if (consoleKey(e)) e.preventDefault();

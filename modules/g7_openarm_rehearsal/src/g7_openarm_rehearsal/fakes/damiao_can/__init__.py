@@ -16,6 +16,7 @@ import numpy as np
 from g7_openarm_config import dds_config
 from g7_openarm_hardware.config import config as hardware
 from g7_openarm_rehearsal.lab import ARMS, LOWEST_DOMAIN, Faults, lab_folder, load
+from g7_openarm_rehearsal.wheels import WHEELS
 
 if dds_config.domain_id < LOWEST_DOMAIN:
     raise SystemExit(
@@ -141,7 +142,7 @@ class DamiaoCAN:
     def __init__(self, robot: _Robot, interface: str) -> None:
         self._robot, self._motors = robot, []
         buses = {hardware.left_arm_can: 0, hardware.right_arm_can: 1}
-        self.arm = buses.get(interface)
+        self.arm, self.base = buses.get(interface), interface == hardware.base_can
 
     def init_motors(self, motor_types, send_ids, recv_ids, control_modes, offset=None) -> None:
         offsets = offset or [0.0] * len(motor_types)
@@ -169,6 +170,14 @@ class DamiaoCAN:
             self.read()
 
     def read(self) -> None:
+        if self.base:
+            with WHEELS.lock:
+                now = np.stack([WHEELS.steer, WHEELS.roll], axis=1).ravel()
+            for motor, way, value in zip(self._motors, hardware.base_direction, now, strict=True):
+                if motor.kind is MotorType.DM8009:  # steers; the other one rolls
+                    motor.q = way * value
+                else:
+                    motor.dq = way * value
         if self.arm is None:
             return
         world, rng = self._robot.world, self._robot.rng
@@ -200,9 +209,13 @@ class DamiaoCAN:
             open_q, close_q = self._ends()
             self._robot.world.opening[self.arm] = (p.q - close_q) / (open_q - close_q)
 
-    def posvel_control_one(self, i: int, p: PosVelParam) -> None: ...
+    def posvel_control_one(self, i: int, p: PosVelParam) -> None:
+        if self.base:
+            WHEELS.steer_goal[i // 2] = hardware.base_direction[i] * p.q
 
-    def vel_control_one(self, i: int, p: VelParam) -> None: ...
+    def vel_control_one(self, i: int, p: VelParam) -> None:
+        if self.base:
+            WHEELS.roll_goal[i // 2] = hardware.base_direction[i] * p.dq
 
 
 class _Robot:

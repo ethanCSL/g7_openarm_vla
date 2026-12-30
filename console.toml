@@ -19,7 +19,6 @@ off_mm = 30
 # without a password: nobody can type one.
 ssh = ""              # e.g. "user@192.168.0.102"
 directory = "~/g7_openarm_vla"
-interface = "enP3p6s0"
 
 [cameras]
 fps = 30

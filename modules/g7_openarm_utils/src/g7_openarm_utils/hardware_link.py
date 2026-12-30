@@ -76,7 +76,7 @@ def check_hardware_groups(lowstate: HGLowState_) -> None:
         raise RuntimeError(
             f"the hardware drives [{describe_groups(theirs)}] but this computer's "
             f"config.toml expects [{describe_groups(ours)}]; set the same "
-            "general.control_mode and general.head_enabled on both computers"
+            "general.control_mode (or G7_CONTROL_MODE) and general.head_enabled on both computers"
         )
 
 

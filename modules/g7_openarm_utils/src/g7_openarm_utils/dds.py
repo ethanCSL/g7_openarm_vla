@@ -128,6 +128,16 @@ def ChannelFactoryInitialize(
             channel.ChannelFactoryInitialize(id, networkInterface)
         finally:
             channel.ChannelConfigHasInterface = template
-        if not _announced and networkInterface != LOOPBACK:
-            print(describe(id, networkInterface, peers if unicast else ()), flush=True)
+        if not _announced:
+            if networkInterface != LOOPBACK:
+                print(describe(id, networkInterface, peers if unicast else ()), flush=True)
+            elif why := _card_missing():
+                print(f"DDS stays on this computer (lo): {why}.", flush=True)
             _announced = True
+
+
+def _card_missing() -> str:
+    from g7_openarm_config import find_config_path
+    from g7_openarm_config.network import NETWORK_FILENAME, missing_card
+
+    return missing_card(find_config_path().with_name(NETWORK_FILENAME))

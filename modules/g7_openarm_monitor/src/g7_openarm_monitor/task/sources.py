@@ -13,13 +13,14 @@ import re
 import threading
 import time
 from collections import deque
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from g7_openarm_contact.config import ContactConfig
-from g7_openarm_contact.recorder import OPTIONAL, TrialStreams, assemble
+from g7_openarm_contact.recorder import OPTIONAL, STALE_S, TrialStreams, assemble
 from g7_openarm_contact.recording import BodyTrack, RawRecording, RobotStream
+from g7_openarm_utils.hardware_link import GROUPS_SLOT
 
 if TYPE_CHECKING:
     from g7_openarm_optitrack.config import OptiTrackConfig
@@ -66,12 +67,22 @@ class _RollingStreams(Streams):
     def __init__(self, opti: OptiTrackConfig, cfg: ContactConfig) -> None:
         self._rolling: dict[str, deque[tuple]] = {}
         self._rolling_lock = threading.Lock()
+        self._groups: tuple[float, int] = (0.0, 0)
         super().__init__(opti, cfg)
 
     def _keep(self, name: str, arrival: float, row: tuple) -> None:
         with self._rolling_lock:
             rows = self._rolling.setdefault(name, deque(maxlen=int(KEEP_S * ROWS_PER_S)))
             rows.append((arrival, *row))
+
+    def _on_state(self, msg: Any) -> None:
+        self._groups = time.time(), int(msg.reserve[GROUPS_SLOT])
+        super()._on_state(msg)
+
+    def groups(self) -> int | None:
+        """The joints that the hardware says it drives, None when it is silent."""
+        heard, groups = self._groups
+        return groups if time.time() - heard < STALE_S else None
 
     def rows(self, since: float) -> dict[str, list[tuple]]:
         with self._rolling_lock:
@@ -95,6 +106,9 @@ class LiveSource:
     def objects(self) -> list[str]:
         self._streams.look()
         return self._streams.objects()
+
+    def groups(self) -> int | None:
+        return self._streams.groups()
 
     def window(self, now: float, seconds: float = KEEP_S) -> RawRecording:
         return assemble(self._streams.rows(now - seconds), {"trial": "live"})
@@ -133,6 +147,9 @@ class ReplaySource:
 
     def objects(self) -> list[str]:
         return [body for body in self.rec.mocap if body not in ROLES]
+
+    def groups(self) -> int | None:
+        return None  # not kept in a recording
 
     def window(self, now: float, seconds: float = KEEP_S) -> RawRecording:
         rec, since = self.rec, now - seconds

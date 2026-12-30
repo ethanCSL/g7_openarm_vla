@@ -56,14 +56,22 @@ def test_a_computer_without_ip_or_ping(monkeypatch):
     assert arrival.unreachable("192.168.0.101", "").level == UNSURE
 
 
-def test_network_is_right_and_every_way_it_can_be_wrong(computer):
+def test_network_is_right_and_every_way_it_can_be_wrong(computer, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("g7_openarm_config.network.present", lambda: ["lo", "eno1", "enp5s0"])
     config = {"dds": {"peers": ["192.168.0.101", "192.168.0.102"]}}
     assert levels(arrival.network(config, {"G7_DDS_INTERFACE": "eno1"})) == [GOOD, GOOD]
 
-    unset = next(arrival.network(config, {}))
-    assert (unset.level, unset.fix) == (BAD, "export G7_DDS_INTERFACE=eno1")
+    nothing = next(arrival.network(config, {}))
+    assert (nothing.level, nothing.fix) == (BAD, "plug it in, or write eno1 into network.yaml")
+    cards = "interfaces:\n  other: enx1\n  this: {}\n"
+    (tmp_path / "network.yaml").write_text(cards.format("eno1"))
+    assert levels(arrival.network(config, {})) == [GOOD, GOOD]
+    (tmp_path / "network.yaml").write_text(cards.format("enp5s0"))
+    wrong = next(arrival.network(config, {}))
+    assert (wrong.level, wrong.fix) == (BAD, "write eno1 into network.yaml")
     wrong = next(arrival.network(config, {"G7_DDS_INTERFACE": "enp5s0"}))
-    assert (wrong.level, wrong.fix) == (BAD, "export G7_DDS_INTERFACE=eno1")
+    assert (wrong.level, wrong.fix) == (BAD, "unset G7_DDS_INTERFACE")
     assert next(arrival.network(config, {"G7_DDS_INTERFACE": "wlan0"})).level == BAD
 
     computer.clear()
@@ -185,6 +193,20 @@ def streams(hz_arms=100.0, hz_mocap=120.0):
 
     bodies = {name: SimpleNamespace(t=times(hz_mocap)) for name in ("base", "left", "right", "nut")}
     return SimpleNamespace(state=SimpleNamespace(t=times(hz_arms)), mocap=bodies)
+
+
+def test_what_only_the_base_needs(tmp_path, monkeypatch):
+    monkeypatch.setattr(arrival, "ran", lambda *command: (int(command[-1] != "can_base"), ""))
+    hub = tmp_path / "1-1"
+    hub.mkdir()
+    for number, name in (("0403", "idVendor"), ("6001", "idProduct")):
+        (hub / name).write_text(number + "\n")
+    look = lambda *asked: levels(arrival.driving(*asked, usb=tmp_path))  # noqa: E731
+    assert look("can_base", True) == [GOOD, UNSURE]
+    assert look("can_other", True) == [BAD, UNSURE]
+    assert look("can_other", False) == [UNSURE, UNSURE]  # the arms do without it
+    (hub / "idProduct").write_text("d38b\n")
+    assert look("can_base", False) == [GOOD, GOOD]
 
 
 def test_streams_that_are_missing_slow_or_not_tracked():

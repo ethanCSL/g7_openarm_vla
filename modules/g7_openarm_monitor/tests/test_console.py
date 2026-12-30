@@ -314,7 +314,7 @@ def test_settings_from_the_page_are_checked(lab, wrong):
 @pytest.fixture
 def started(tmp_path, asked, monkeypatch):
     """Programs with the arms' stand-in; every other command line is the real one."""
-    all_ = programs.Programs(asked, 98, "lo", tmp_path)
+    all_ = programs.Programs(asked, 98, tmp_path)
     real = all_.command
 
     def command(name, options):
@@ -327,7 +327,7 @@ def started(tmp_path, asked, monkeypatch):
 
 
 def test_the_page_picks_from_a_list_and_cannot_write_a_command(tmp_path, asked):
-    all_ = programs.Programs(asked, 98, "lo", tmp_path)
+    all_ = programs.Programs(asked, 98, tmp_path)
     assert all_.command("arms", {})[1:] == ["scripts/real_vr.py", "--remote-hardware"]
     assert all_.command("cameras", {"head": "zed2"})[-1] == "zed2"
     for name, options in (
@@ -347,7 +347,7 @@ def test_the_page_picks_from_a_list_and_cannot_write_a_command(tmp_path, asked):
 
 def test_ssh_start_survives_the_connection(tmp_path, asked):
     robot = replace(asked.robot, ssh="thor")
-    all_ = programs.Programs(replace(asked, robot=robot), 98, "lo", tmp_path)
+    all_ = programs.Programs(replace(asked, robot=robot), 98, tmp_path)
     command = all_.command("robot", {})
     assert command[0] == "ssh" and "BatchMode=yes" in command and command[-2] == "thor"
     assert "nohup setsid" in command[-1]
@@ -360,7 +360,7 @@ def test_a_robot_program_that_does_not_end_is_told(tmp_path, asked, monkeypatch)
     ssh.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     robot = replace(asked.robot, ssh="thor", directory=str(tmp_path))
-    all_ = programs.Programs(replace(asked, robot=robot), 98, "lo", tmp_path)
+    all_ = programs.Programs(replace(asked, robot=robot), 98, tmp_path)
     (tmp_path / "logs/console").mkdir(parents=True)
     assert not all_._remote_alive()
     left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "real_robot.py"])
@@ -544,7 +544,7 @@ def test_mocap_and_joints_agree_in_the_feed(made):
 def served(tmp_path, asked, made):
     page = console.Console(
         asked,
-        programs.Programs(asked, 98, "lo", tmp_path / "logs"),
+        programs.Programs(asked, 98, tmp_path / "logs"),
         tmp_path / "recordings",
         tmp_path / "recorder.json",
         "realsense",

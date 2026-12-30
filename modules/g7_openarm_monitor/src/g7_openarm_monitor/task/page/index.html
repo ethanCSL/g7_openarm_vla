@@ -35,10 +35,11 @@
     <p id="problem" role="alert" hidden></p>
 
     <main>
-      <section data-panel="collect" aria-label="收資料與校正">
+      <section data-panel="collect" aria-label="收資料、校正與底盤">
         <div class="bar tabs" role="tablist">
           <button type="button" role="tab" data-group="collect" data-tab="collect" aria-selected="true">收資料</button>
           <button type="button" role="tab" data-group="collect" data-tab="calibrate" aria-selected="false">校正</button>
+          <button type="button" role="tab" data-group="collect" data-tab="drive" aria-selected="false">底盤</button>
           <span id="count"></span>
         </div>
         <div id="collect" class="tab fill">
@@ -71,6 +72,28 @@
             <button type="button" id="cal-third"></button>
           </div>
           <div id="cal-more"></div>
+        </div>
+        <div id="drive" class="tab fill" hidden>
+          <p class="big" id="drive-title"></p>
+          <div id="drive-now"></div>
+          <div id="pad" aria-label="按住才會動" hidden>
+            <button type="button" data-key="q"><b>Q</b>左轉</button>
+            <button type="button" data-key="w"><b>W</b>前進</button>
+            <button type="button" data-key="e"><b>E</b>右轉</button>
+            <button type="button" data-key="a"><b>A</b>左移</button>
+            <button type="button" data-key="s"><b>S</b>後退</button>
+            <button type="button" data-key="d"><b>D</b>右移</button>
+          </div>
+          <div id="drive-buttons">
+            <button type="button" id="drive-main"></button>
+            <button type="button" id="drive-second"></button>
+          </div>
+          <div id="drive-speed" role="radiogroup" aria-label="速度" hidden>
+            <button type="button" role="radio" data-speed="slow"></button>
+            <button type="button" role="radio" data-speed="fast"></button>
+          </div>
+          <div id="drive-far"></div>
+          <div id="drive-more"></div>
         </div>
       </section>
 
@@ -220,6 +243,7 @@
     <script src="curves.js"></script>
     <script src="console.js"></script>
     <script src="calibrate.js"></script>
+    <script src="drive.js"></script>
     <script src="layout.js"></script>
     <script src="app.js"></script>
   </body>

@@ -1,13 +1,15 @@
 """Drive the real base from the keyboard (g7_openarm_vr.keyboard_joy).
 
-Opens the operator console with the keyboard source (`drive w`, ...). With
+Opens the operator console with the keyboard source (`drive w`, ...); the page of
+scripts/task_monitor.py console starts it that way and sends the held keys. With
 --auto: the real-robot node set of real_vr.py, with the Quest replaced by held
 keys for rt/vrjoy. Nothing publishes rt/target: WBC holds the hands where
 they start, relative to the base. The monitor is left out because it would
 also read the terminal.
 
 Needs a control_mode with the base enabled (wbc, base-only, left-arm,
-right-arm).
+right-arm), on both computers. G7_CONTROL_MODE=base-only gives it for one run,
+without a change to config.toml.
 """
 
 import multiprocessing as mp
@@ -138,8 +140,8 @@ def main() -> None:
             "scripts/control_base.py needs the base enabled in general.control_mode "
             f"(wbc, base-only, left-arm or right-arm; got {general_config.control_mode!r})."
         )
-    if not sys.stdin.isatty():
-        raise SystemExit("scripts/control_base.py needs an interactive terminal.")
+    if args.auto and not sys.stdin.isatty():
+        raise SystemExit("scripts/control_base.py --auto needs an interactive terminal.")
 
     if args.remote_hardware:
         prepare_remote_hardware()

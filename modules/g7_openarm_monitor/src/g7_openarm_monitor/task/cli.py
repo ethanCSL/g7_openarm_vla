@@ -98,7 +98,7 @@ def cmd_live(args: argparse.Namespace) -> None:
     )
     console = None
     if args.command == "console":
-        programs = Programs(cfg, opti.domain_id, opti.dds.interface, Path("logs") / "console")
+        programs = Programs(cfg, opti.domain_id, Path("logs") / "console")
         head = cameras.hommi_section().get("head_camera", "realsense")
         moving = enabled_arms()
         bodies = {role: opti.body(role) for role in ("base", *moving)}

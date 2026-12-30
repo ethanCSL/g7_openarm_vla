@@ -19,8 +19,7 @@ def parse_launch_args(description: str, *, controller=False, remote=True) -> arg
         action="store_true",
         help=(
             "the hardware interface runs on the robot computer (scripts/real_robot.py); "
-            "start only the controllers here and set G7_DDS_INTERFACE to this "
-            "computer's network card"
+            "start only the controllers here"
         ),
     )
     return parser.parse_args()
@@ -28,15 +27,19 @@ def parse_launch_args(description: str, *, controller=False, remote=True) -> arg
 
 def require_network_interface() -> None:
     """Exit when DDS is bound to the loopback, which the other computer cannot reach."""
-    from g7_openarm_config import dds_config
+    from g7_openarm_config import dds_config, find_config_path
     from g7_openarm_config.dds_config import INTERFACE_ENV
+    from g7_openarm_config.network import NETWORK_FILENAME, missing_card
 
     if dds_config.interface == "lo":
-        raise SystemExit(
-            "DDS is bound to 'lo', which the other computer cannot reach. "
-            f"Set {INTERFACE_ENV} to the network card that connects the two computers, "
-            f"e.g. {INTERFACE_ENV}=eth0."
+        why = missing_card(find_config_path().with_name(NETWORK_FILENAME)) or (
+            f"{INTERFACE_ENV} is 'lo': unset it, and {NETWORK_FILENAME} says which card to use"
+            if os.environ.get(INTERFACE_ENV)
+            else f"write the card that connects the two computers into {NETWORK_FILENAME}"
         )
+        raise SystemExit(f"DDS is bound to 'lo', which the other computer cannot reach: {why}.")
+    # Whatever is started from here stays on the card, also when it is unplugged for a moment.
+    os.environ[INTERFACE_ENV] = dds_config.interface
 
 
 def prepare_remote_hardware() -> None:

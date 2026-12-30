@@ -1,8 +1,11 @@
 """Shared DDS settings for the G7 robot network (hardware, controllers and simulation)."""
 
 DEFAULT_DOMAIN_ID = 0
-DEFAULT_INTERFACE = "enx7cc2c65314b0"
+DEFAULT_INTERFACE = "lo"  # where network.yaml names no card of this computer
 INTERFACE_ENV = "G7_DDS_INTERFACE"
+# Instead of general.control_mode for one run, e.g. base-only to drive the base. Both computers
+# need the same one.
+CONTROL_MODE_ENV = "G7_CONTROL_MODE"
 
 
 class Topics:

@@ -4,6 +4,7 @@
 
 function demo(trials) {
   const PERIOD = 0.2;
+  const ROBOT = "uv run scripts/real_robot.py";
   const began = Date.now() / 1000;
   const on = (options = {}) => ({ state: "running", since: began, code: null, options, line: "" });
   const programs = {
@@ -173,7 +174,53 @@ function demo(trials) {
     },
   };
 
+  // The base, with the ramp of the real one. Thor drives the arms until the command is copied.
+  const base = {
+    phase: "idle", message: null, drives: ["left arm", "right arm"], page: "", loading: false, keys: "",
+    speed: "slow", speeds: { slow: [0.05, 0.2], fast: [0.1, 0.4] }, velocity: null, moved: null,
+  };
+  let baseSince = 0;
+  let baseHeard = 0;
+  const baseTo = (phase, more = {}) => {
+    Object.assign(base, { phase, keys: "", ...more });
+    baseSince = now;
+  };
+  const stepBase = () => {
+    const passed = now - baseSince;
+    if (base.phase === "starting" && !base.loading && passed > 1.5) baseTo("starting", { loading: true });
+    else if (base.phase === "starting" && base.loading && passed > 1.5) baseTo("driving");
+    else if (base.phase === "ending" && passed > 1) {
+      baseTo("idle", { velocity: null, moved: null });
+      programs.arms = { state: "off", code: 0 };
+    }
+    if (programs.arms.status && driverBusy()) programs.arms.status.mode = base.phase === "driving" ? "TRACKING" : "HOLD";
+    if (!base.velocity) return;
+    const has = (key) => (base.phase === "driving" && now - baseHeard < 0.5 && base.keys.includes(key) ? 1 : 0);
+    const [straight, turn] = base.speeds[base.speed];
+    const goal = [has("w") - has("s"), has("a") - has("d"), has("q") - has("e")];
+    const way = Math.max(1, Math.hypot(goal[0], goal[1]));
+    const wanted = [(goal[0] * straight) / way, (goal[1] * straight) / way, goal[2] * turn * (180 / Math.PI)];
+    base.velocity = base.velocity.map((v, i) => v + clamp(wanted[i] - v, -[0.1, 0.1, 15][i], [0.1, 0.1, 15][i]));
+    const [ahead, left, turning] = base.velocity.map((v) => v * PERIOD);
+    const yaw = (base.moved[2] * Math.PI) / 180;
+    base.moved = [
+      base.moved[0] + ahead * Math.cos(yaw) - left * Math.sin(yaw),
+      base.moved[1] + ahead * Math.sin(yaw) + left * Math.cos(yaw),
+      base.moved[2] + turning,
+    ];
+  };
+  const driveBase = {
+    begin({ page }) {
+      programs.arms = { ...on({ script: "control_base.py" }), status: { mode: "HOLD", source: "keyboard", ready: "ready" } };
+      baseTo("starting", { page, loading: false, message: null, velocity: [0, 0, 0], moved: [0, 0, 0] });
+    },
+    go: ({ page }) => baseTo("starting", { page, loading: true, message: null }),
+    hold: () => baseTo("held", { message: null }),
+    end: () => baseTo("ending", { message: null }),
+  };
+
   const actions = {
+    drive: (asked) => driveBase[asked.what](asked),
     calibrate: (asked) => calibrate[asked.what](asked),
     begin({ settings }) {
       actions.task(settings);
@@ -230,11 +277,13 @@ function demo(trials) {
       if (program === "link") setTimeout(() => (programs.link = { state: "off", code: 0 }), 4000);
     },
     stop({ program }) {
+      if (program === "arms" && driverBusy()) return driveBase.end();
       programs[program] = { ...programs[program], state: "stopping" };
       setTimeout(() => (programs[program] = { state: "off", code: 0 }), 900);
     },
     arms({ command }) {
       if (["moving", "still"].includes(cal.phase)) return calibrate.pause();
+      if (["starting", "driving"].includes(base.phase)) return driveBase.hold();
       (outputs.arms ??= []).push(command);
       programs.arms.status.mode = { hold: "HOLD", home: "HOME", "wbc start": "TRACKING" }[command];
     },
@@ -244,14 +293,14 @@ function demo(trials) {
   const report = () => {
     const source = trials[session.phase === "idle" || session.phase === "reset" ? next : (trial?.source ?? next)];
     const running = session.phase === "recording" || session.phase === "saving";
-    const base = source.snaps[running ? Math.min(at, source.snaps.length - 1) : 0];
+    const shown = source.snaps[running ? Math.min(at, source.snaps.length - 1) : 0];
     const full = source.snaps[Math.min(at + 40, source.snaps.length - 1)].streams; // rates that have settled
     const still = !running || at >= source.snaps.length;
     if (running) at += 1;
-    const snap = { ...base, t: now, clock: Date.now() / 1000, events: [], recorder: { state: { recording: "recording", saving: "saving" }[session.phase] ?? "ready", missing: {} } };
+    const snap = { ...shown, t: now, clock: Date.now() / 1000, events: [], recorder: { state: { recording: "recording", saving: "saving" }[session.phase] ?? "ready", missing: {} } };
     if (still) snap.streams = Object.fromEntries(Object.entries(full).map(([b, one]) => [b, { ...one, level: 0 }]));
     const steps = [3, 2, 1, 0].map((k) => Math.round((now - 0.1 - k * 0.05) * 100) / 100);
-    const { feed } = base;
+    const { feed } = shown;
     const four = (rows) => (still ? steps.map(() => rows.at(-1)) : [...rows, ...steps].slice(0, rows.length).slice(-4));
     snap.feed = {
       t: steps.slice(-Math.min(feed.t.length, 4)),
@@ -259,7 +308,13 @@ function demo(trials) {
       pose: Object.fromEntries(Object.entries(feed.pose).map(([b, rows]) => [b, four(rows).slice(-Math.min(feed.t.length, 4))])),
       off: feed.off,
     };
-    if (!still) snap.events = base.events.map((e) => ({ ...e, t: now + e.t - base.t }));
+    if (!still) snap.events = shown.events.map((e) => ({ ...e, t: now + e.t - shown.t }));
+    snap.drives = base.drives;
+    if (base.drives.length === 1) {
+      snap.arms = null; // as monitor.py: nobody reads their motors
+      for (const k of ["q", "lag", "tau", "grip"]) snap.feed[k] = snap.feed[k].map((row) => row.map(() => null));
+      snap.feed.off = { left: null, right: null };
+    }
     if (lost().length) {
       snap.streams = { ...snap.streams, ...Object.fromEntries(lost().map((b) => [b, { level: 2, hz: 0, why: "silent" }])) };
       snap.feed.pose = Object.fromEntries(Object.entries(snap.feed.pose).map(([b, rows]) => [b, rows.map(() => null)]));
@@ -275,12 +330,13 @@ function demo(trials) {
     session.seconds = now - since;
     session.left = session.phase === "reset" ? (session.paused ? left : Math.max(session.settings.reset_s - (now - since), 0)) : null;
     return structuredClone({
-      programs, session, calibration: cal, trials: list, head: programs.cameras.options?.head ?? "realsense", ignored: without[task],
+      programs, session, calibration: cal, drive: base, trials: list, head: programs.cameras.options?.head ?? "realsense", ignored: without[task],
       task, tasks: Object.keys(without).filter(Boolean),
       cameras: programs.cameras.state === "running" ? { head: camera, left_wrist: camera, right_wrist: camera } : null,
       terminal: {
-        robot: "G7_DDS_INTERFACE=enP3p6s0 uv run scripts/real_robot.py",
-        arms: "G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/real_vr.py --remote-hardware",
+        robot: ROBOT,
+        robot_base: `${ROBOT} --base-only`,
+        arms: "uv run scripts/real_vr.py --remote-hardware",
       },
     });
   };
@@ -292,6 +348,7 @@ function demo(trials) {
     else if (session.phase === "reset" && !session.paused && now - since >= session.settings.reset_s) start();
     if (session.phase === "recording" && at === 0) to("recording");
     stepCal();
+    stepBase();
     const snap = report();
     if (session.phase === "recording") trial.snaps.push(snap);
     hear("console", state());
@@ -304,6 +361,17 @@ function demo(trials) {
       actions[asked.action](asked);
       hear("console", state());
       return "";
+    },
+    async keys({ keys, speed }) {
+      Object.assign(base, { keys, speed });
+      baseHeard = now;
+      return { beat: now };
+    },
+    copied(text) {
+      if (!text.startsWith(ROBOT) || driverBusy()) return;
+      const alone = text !== ROBOT;
+      base.drives = alone ? ["base"] : ["left arm", "right arm"];
+      programs.arms = alone ? { state: "off", code: 0 } : { ...on({ script: "real_vr.py" }), status: { mode: "HOLD", source: "vr", ready: "ready" } };
     },
     output: async (name) => ["（試用版，這是示意的輸出）", ...(outputs[name] ?? [])],
     review: async (name) => kept.get(name),

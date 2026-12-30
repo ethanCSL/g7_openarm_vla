@@ -40,6 +40,8 @@ LATE_MS = 100.0
 DRIVER = "mocap_optitrack_driver"
 MODELS = Path("~/g7_openarm_isaac")  # where scripts/residual_rl.py looks for the robot
 ROBOT_MODEL = "g7_isaac_import/model/urdf/g7_openarm_isaac.urdf"
+USB = Path("/sys/bus/usb/devices")
+XSENS, XSENS_ADAPTER = "2639", ("0403", "d38")  # their own number, and their FTDI converters
 SIOCGIFADDR = 0x8915  # linux/sockios.h
 
 
@@ -132,26 +134,28 @@ def unreachable(address: str, fix: str) -> Found | None:
 
 
 def network(config: dict[str, Any], env: dict[str, str] | None = None) -> Iterator[Found]:
+    from g7_openarm_config.config import INTERFACE_ENV
+    from g7_openarm_config.network import NETWORK_FILENAME, card_here
+
     env, mine = dict(os.environ) if env is None else env, addresses()
     peers = [p for p in config["dds"].get("peers", []) if p]
-    card = env.get("G7_DDS_INTERFACE", "")
+    typed = env.get(INTERFACE_ENV, "")
+    card = typed or card_here(Path(NETWORK_FILENAME)) or ""
+    source = INTERFACE_ENV if typed else NETWORK_FILENAME
     names = ", ".join(f"{c} {a}" for a, c in mine.items()) or "none has an address"
     here = [a for a in peers if a in mine]
     right = mine[here[0]] if here else "<card>"
+    correct = f"unset {INTERFACE_ENV}" if typed else f"write {right} into {source}"
     if not card:
-        yield Found(BAD, "G7_DDS_INTERFACE is not set", f"export G7_DDS_INTERFACE={right}")
+        yield Found(
+            BAD, f"{source} names no card of this computer ({names})", f"plug it in, or {correct}"
+        )
     elif card not in mine.values():
-        yield Found(
-            BAD, f"G7_DDS_INTERFACE={card} has no address here ({names})", "plug the cable in"
-        )
+        yield Found(BAD, f"{card} of {source} has no address here ({names})", "plug the cable in")
     elif here and mine[here[0]] != card:
-        yield Found(
-            BAD,
-            f"G7_DDS_INTERFACE={card}, but the robot's network is on {right}",
-            f"export G7_DDS_INTERFACE={right}",
-        )
+        yield Found(BAD, f"{source} says {card}, but the robot's network is on {right}", correct)
     else:
-        yield Found(GOOD, f"network card {card}")
+        yield Found(GOOD, f"network card {card} (from {source})")
     if not peers:
         yield Found(UNSURE, "[dds] peers is empty: multicast, which this switch drops at times")
         return
@@ -394,17 +398,30 @@ def residual_model(folder: Path = MODELS) -> Iterator[Found]:
 # -------------------------------------------------------------------------- Thor
 
 
-def can(hardware: dict[str, Any], base: bool) -> Iterator[Found]:
-    names = [hardware["left_arm_can"], hardware["right_arm_can"]]
-    names += [hardware["base_can"]] if base else []
+def can(*names: str, missing: str = BAD) -> Iterator[Found]:
     for name in names:
         code, _ = ran("ip", "-br", "link", "show", name)
         if code:
             yield Found(
-                BAD, f"no CAN interface {name}", "the USB-CAN adapter's cable and udev rule"
+                missing, f"no CAN interface {name}", "the USB-CAN adapter's cable and udev rule"
             )
         else:
             yield Found(GOOD, f"CAN interface {name}")
+
+
+def driving(base_can: str, drives: bool, usb: Path = USB) -> Iterator[Found]:
+    """What only the base needs. ``drives``: Thor is set to drive it."""
+    yield from can(base_can, missing=BAD if drives else UNSURE)
+    for device in usb.glob("*"):
+        vendor, product, maker = (
+            file.read_text().strip().lower() if (file := device / name).exists() else ""
+            for name in ("idVendor", "idProduct", "manufacturer")
+        )
+        if vendor == XSENS or "xsens" in maker or (vendor, product[:3]) == XSENS_ADAPTER:
+            yield Found(GOOD, "an Xsens device on USB, probably the IMU")
+            return
+    fix = "plug it into Thor's USB; `uv run g7-imu-probe` tries it without moving anything"
+    yield Found(UNSURE, "no Xsens IMU seen on USB: the base does not start without it", fix)
 
 
 def may_sudo() -> Iterator[Found]:
@@ -587,8 +604,14 @@ def main(argv: list[str] | None = None) -> int:
             "disk": disk(logs),
         }
         if args.where == "thor":
-            base = config["general"]["control_mode"] in ("wbc", "base-only")
-            checks |= {"motors": can(config["hardware"], base), "sudo": may_sudo()}
+            hardware = config["hardware"]
+            mode = os.environ.get("G7_CONTROL_MODE") or config["general"]["control_mode"]
+            drives = not mode.endswith("arm-only")
+            checks |= {
+                "motors": can(hardware["left_arm_can"], hardware["right_arm_can"]),
+                "driving the base": driving(hardware["base_can"], drives),
+                "sudo": may_sudo(),
+            }
         else:
             checks |= {
                 "OptiTrack driver": driver(console["mocap"], need),

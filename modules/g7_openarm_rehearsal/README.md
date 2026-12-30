@@ -1,11 +1,12 @@
 # OpenArm 演練：不接任何硬體，走完實驗室的一天
 
-把馬達、OptiTrack 驅動、Quest、D435i、`ros2` 與 ssh 換成假的，其他程式都是真的。
+把馬達、底盤的 IMU、OptiTrack 驅動、Quest、D435i、`ros2` 與 ssh 換成假的，其他程式都是真的。
 實驗室要打的指令一字不改就能在這裡跑，壞掉的地方可以先在家裡找到。
 
 - **假手臂**是 MuJoCo 模型，接在假的 `damiao_can` 後面，所以 `real_robot.py`、lowlevel 與 WBC 都是真的。
   每一軸藏了一個已知的零點誤差，底座也有一點傾斜，用來檢查校正找不找得回來。
 - **假 OptiTrack** 送出底座、兩個夾爪與兩個零件的剛體，有延遲、雜訊，標記座標系是隨機貼的。
+- **假底盤**是四個舵輪在平地上滾，不打滑，也不會撞到東西。IMU 照它轉的角度回報。
 - **假 Quest** 看著錄檔程式，一開始錄就做一次完整的動作：轉手腕、靜止、接近、組裝、放手、退開。
 - **兩個零件**的接觸是簡化的彈簧與螺旋約束，用來檢查流程，不能用來估計實機的成功率。
 
@@ -30,6 +31,7 @@ uv run scripts/rehearsal.py run trials data --trials 3 # 只跑其中幾段
 | `trials` | console 啟動全部程式，`home`、`wbc start`，用 Quest 錄幾筆 | 每筆都存檔，沒有問題訊息 |
 | `data` | `process`、`dataset` | 標註的結果 |
 | `guided` | 從操作台的「校正」頁籤做三次：零點有偏、改好零點之後、右夾爪的標記被碰歪 15 mm | 零點與標記有沒有分開，標記動過時 `config.toml` 有沒有被改到 |
+| `drive` | 從操作台的「底盤」頁籤用按鍵開底盤：沒有 IMU、只開底盤、手臂一起開 | 方向與距離對不對，放開、頁面消失、另一個頁面按鍵時有沒有停，手臂有沒有動 |
 | `faults` | 錄到一半弄壞一樣東西 | 那一筆有沒有寫明原因，修好後能不能繼續 |
 
 要把演練的錄檔拿去試參數辨識時，`setup` 加 `--held-by fixture`：`real2sim.py identify --sim mujoco` 只認得
@@ -59,7 +61,7 @@ uv run scripts/rehearsal.py fault quest           # Quest 斷線
 uv run scripts/rehearsal.py fault                 # 全部修好
 ```
 
-其他可以弄壞的有 `unlisted`、`camera`、`robot`、`motor`、`jam`；`weight right 0.5` 則是在右手掛重物，說明在 `lab.py` 的 `FAULTS`。
+其他可以弄壞的有 `unlisted`、`camera`、`robot`、`motor`、`jam`、`imu`；`weight right 0.5` 則是在右手掛重物，說明在 `lab.py` 的 `FAULTS`。
 
 需要 Linux。沒有螢幕時先執行 `Xvfb :99 &` 並設 `DISPLAY=:99`。
 

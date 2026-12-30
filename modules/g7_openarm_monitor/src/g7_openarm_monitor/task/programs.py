@@ -24,6 +24,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from g7_openarm_config.config import CONTROL_MODE_ENV
+
 from .settings import ConsoleSettings
 
 SCRIPTS = Path("scripts")
@@ -33,8 +35,14 @@ KEEP_LINES = 400
 CAMERAS_NICE = 10
 ANSWER_S = 4.0  # an answer of the arms' controller that takes longer got lost
 ASK_S, HURRY_S = 1.0, 0.3  # how often it is asked, and while somebody waits for the arms
+BASE_MODE = "base-only"
 OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
-    "arms": {"script": ("real_vr.py", "real.py")},
+    # mode: instead of general.control_mode of config.toml, which "" keeps.
+    "arms": {
+        "script": ("real_vr.py", "real.py", "control_base.py"),
+        "mode": ("", BASE_MODE, "wbc", "left-arm", "right-arm"),
+    },
+    "robot": {"mode": ("", BASE_MODE)},
     "cameras": {"head": ("realsense", "zed2")},
 }
 # What the page may type into the operator console of scripts/real_vr.py and real.py.
@@ -69,6 +77,11 @@ _ARM_STATUS = re.compile(
     r"(?P<mode>\w+) \| source=(?P<source>\S+) \((?P<ready>.*)\) \| WBC age=(?P<age>.+?) \| "
     r"feedback=(?P<feedback>\w+) \| last stop=(?P<stop>.*)"
 )
+
+
+def _mode(mode: str) -> str:
+    """For the front of a command line."""
+    return f"{CONTROL_MODE_ENV}={mode} " if mode else ""
 
 
 class ProgramError(RuntimeError):
@@ -200,10 +213,8 @@ def _elsewhere(own: set[int]) -> dict[str, str]:
 
 
 class Programs:
-    def __init__(
-        self, settings: ConsoleSettings, opti_domain: int, interface: str, logs: Path
-    ) -> None:
-        self.settings, self._opti_domain, self._interface = settings, opti_domain, interface
+    def __init__(self, settings: ConsoleSettings, opti_domain: int, logs: Path) -> None:
+        self.settings, self._opti_domain = settings, opti_domain
         self._logs = logs
         self._lock = threading.RLock()
         self._children: dict[str, Child] = {}
@@ -248,7 +259,7 @@ class Programs:
             return ["bash", "-c", f"{script}exec ros2 launch {shlex.join(mocap.launch)}"]
         if not self.settings.robot.ssh:
             raise ProgramError("console.toml 的 [robot] ssh 還沒填，請到 Thor 上啟動")
-        return self._ssh(self._remote_start())
+        return self._ssh(self._remote_start(chosen["mode"]))
 
     def _ssh(self, script: str) -> list[str]:
         return [
@@ -260,15 +271,16 @@ class Programs:
 
     _REMOTE_LOG, _REMOTE_PID = "logs/console/robot.log", "logs/console/robot.pid"
 
-    def _remote_start(self) -> str:
+    def _remote_start(self, mode: str) -> str:
         """Started so that it outlives the ssh connection, whose loss must not stop it."""
         robot, pid, log = self.settings.robot, self._REMOTE_PID, self._REMOTE_LOG
         return (
             f"cd {robot.directory} && mkdir -p logs/console || exit 1\n"
             f"if ! {self._remote_runs()}; then\n"
-            f"  G7_DDS_INTERFACE={robot.interface} nohup setsid .venv/bin/python -u "
+            # In a shell that ends at once: tail would never collect it, and wait for it for ever.
+            f"  ({_mode(mode)}nohup setsid .venv/bin/python -u "
             f"scripts/real_robot.py > {log} 2>&1 < /dev/null &\n"
-            f"  echo $! > {pid}\n"
+            f"  echo $! > {pid})\n"
             "fi\n"
             f"exec tail -n 200 --pid=$(cat {pid}) -f {log}"
         )
@@ -289,7 +301,9 @@ class Programs:
             return done.returncode == 0
         return False
 
-    def _env(self, name: str) -> dict[str, str] | None:
+    def _env(self, name: str, options: dict[str, str]) -> dict[str, str] | None:
+        if name == "arms" and options.get("mode"):
+            return dict(os.environ) | {CONTROL_MODE_ENV: options["mode"]}
         if name != "mocap":
             return None  # as this program, G7_DDS_INTERFACE included
         # ROS brings its own Python: nothing of this project's environment may reach it.
@@ -314,7 +328,9 @@ class Programs:
                 self.arm_status, self._arm_asked = None, float("inf")
             try:
                 nice = CAMERAS_NICE if name == "cameras" else 0
-                self._children[name] = Child(command, log, self._env(name), on_line, nice)
+                self._children[name] = Child(
+                    command, log, self._env(name, options or {}), on_line, nice
+                )
             except OSError as e:
                 raise ProgramError(f"無法啟動 {command[0]}：{e.strerror}") from e
             self._options[name] = options or {}
@@ -359,6 +375,10 @@ class Programs:
     def running(self, name: str) -> bool:
         child = self._children.get(name)
         return child is not None and child.code is None
+
+    def options(self, name: str) -> dict[str, str]:
+        """What it was last started with."""
+        return self._options.get(name, {})
 
     def say(self, name: str, line: str) -> None:
         child = self._children.get(name)
@@ -442,8 +462,8 @@ class Programs:
 
     def terminal_commands(self) -> dict[str, str]:
         """For a terminal, where the page cannot or should not start a program."""
-        nic, robot = self._interface, self.settings.robot
         return {
-            "robot": f"G7_DDS_INTERFACE={robot.interface} uv run scripts/real_robot.py",
-            "arms": f"G7_DDS_INTERFACE={nic} uv run scripts/real_vr.py --remote-hardware",
+            "robot": "uv run scripts/real_robot.py",
+            "robot_base": "uv run scripts/real_robot.py --base-only",
+            "arms": "uv run scripts/real_vr.py --remote-hardware",
         }

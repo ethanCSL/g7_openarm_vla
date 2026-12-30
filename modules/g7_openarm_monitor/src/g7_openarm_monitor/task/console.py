@@ -1,4 +1,4 @@
-"""What the page may do: start and stop programs, collect trials, calibrate.
+"""What the page may do: start and stop programs, collect trials, calibrate, drive the base.
 
 Every request names one of the actions below. The person who opened the page with the key
 that `task_monitor.py console` prints can act; anybody else can only watch.
@@ -19,6 +19,7 @@ from typing import Any
 
 from . import cameras
 from .calibrate import Calibrator
+from .drive import Driver
 from .programs import ProgramError, Programs
 from .recorder import read_status
 from .session import IDLE, Session, SessionError, Trials, check_text
@@ -40,7 +41,7 @@ class Console:
     ) -> None:
         self.key = secrets.token_urlsafe(16)
         self.programs, self._recorder_file = programs, recorder_file
-        self.calibrator = calibrator
+        self.calibrator, self.driver = calibrator, Driver(programs)
         self._head_camera, self._previews = head_camera, previews
         self.trials = Trials(recordings / "console", recordings, recordings / "video")
         self._tasks_file = recordings / "console" / "tasks.json"
@@ -78,6 +79,8 @@ class Console:
             self._arms(str(asked.get("command")))
         elif action == "calibrate":
             self._calibrate(str(asked.get("what")), asked)
+        elif action == "drive":
+            self._drive(str(asked.get("what")), asked)
         elif action == "begin":
             self._begin(asked.get("settings") or {})
         elif action in ("next", "redo", "finish"):
@@ -107,6 +110,12 @@ class Console:
                 with contextlib.suppress(SessionError):  # it stands already
                     self.calibrator.pause()
                     return
+            if self.driver.busy:
+                if command != "hold":
+                    raise SessionError("正在控制底盤，結束後才能用這個指令")
+                with contextlib.suppress(SessionError):
+                    self.driver.hold()
+                    return
         self.programs.command_arms(command)
 
     def _calibrate(self, what: str, asked: dict[str, Any]) -> None:
@@ -115,7 +124,17 @@ class Console:
         with self._lock:
             if what == "begin" and self.session.phase != IDLE:
                 raise SessionError("正在收資料，停止後才能校正")
+            if what == "begin" and self.driver.busy:
+                raise SessionError("正在控制底盤，結束後才能校正")
             self.calibrator.act(what, asked)
+
+    def _drive(self, what: str, asked: dict[str, Any]) -> None:
+        with self._lock:
+            if what == "begin" and self.session.phase != IDLE:
+                raise SessionError("正在收資料，停止後才能控制底盤")
+            if what == "begin" and self.calibrator and self.calibrator.busy:
+                raise SessionError("正在校正，完成或停止後才能控制底盤")
+            self.driver.act(what, asked)
 
     def _program(self, action: str, name: str, options: dict[str, str]) -> None:
         if not isinstance(options, dict):
@@ -130,6 +149,9 @@ class Console:
         with self._lock:
             if name == "recorder" and self.session.phase != IDLE:
                 raise ProgramError("正在收資料，請先按停止收資料")
+            if name == "arms" and self.driver.busy:
+                self.driver.end()
+                return
         # Stopping the arms' console takes a while; the page shows "stopping" meanwhile.
         threading.Thread(target=self._stop, args=(name,), daemon=True).start()
 
@@ -158,6 +180,8 @@ class Console:
     def _begin(self, settings: dict[str, Any]) -> None:
         if self.calibrator and self.calibrator.busy:
             raise SessionError("正在校正，完成或停止後才能收資料")
+        if self.driver.busy:
+            raise SessionError("正在控制底盤，結束後才能收資料")
         if not self.programs.running("recorder"):
             if read_status(self._recorder_file):
                 raise ProgramError("錄檔程式是在別的終端機開的，請先關掉它，或在那裡錄")
@@ -193,6 +217,7 @@ class Console:
                 self.session.interrupted(str(e))
             if self.calibrator:
                 self.calibrator.step(snap)
+            self.driver.step(snap)
 
     def state(self) -> dict[str, Any]:
         with self._lock:
@@ -203,6 +228,7 @@ class Console:
             "programs": self.programs.state(),
             "session": session,
             "calibration": calibration,
+            "drive": self.driver.state(),
             "trials": trials,
             "cameras": seen["cameras"] if seen else None,
             "head": self._head_camera,
@@ -226,4 +252,5 @@ class Console:
                 self.session.finish()
             if self.calibrator:
                 self.calibrator.close()
+            self.driver.close()
         self.programs.close()

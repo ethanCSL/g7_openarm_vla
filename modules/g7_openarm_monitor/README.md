@@ -92,11 +92,56 @@ uv run scripts/lab_check.py live            # Thor、OptiTrack 驅動、Quest �
 每次的擷取都存成 `logs/optitrack/<時間>-static.csv`，和 `optitrack.py static` 錄的一樣，可以用 `optitrack.py solve`
 重算。原理和正負號見 [`g7_openarm_optitrack`](../g7_openarm_optitrack/README.md)。
 
+## 用鍵盤控制底盤
+
+「底盤」頁籤只控制底盤，**手臂不會跟著動**。`config.toml` 不用改，維持 `arm-only` 就好。
+
+1. Xsens IMU 的 USB 接在 Thor 上，沒有它底盤不會啟動。`lab_check.py thor` 的 `driving the base` 會說有沒有看到。
+2. 在 Thor 停掉 `real_robot.py`，改用底盤模式啟動。頁籤上有可以複製的指令：
+
+   ```bash
+   uv run scripts/real_robot.py --base-only
+   ```
+
+   填好 `[robot] ssh` 時，改在「程式」的手臂硬體選「只開底盤」。
+   這時手臂的馬達收不到任何命令，**會維持停掉之前的最後一個姿勢**。先讓手臂停在不會撞到東西的姿勢。
+   馬達如果本來就沒有上電，手臂是垂著的。
+3. 清空輪子周圍，急停開關拿在手上，按「開始控制底盤」兩次，等大約十幾秒。
+4. 按住按鍵才會動，可以同時按好幾個。也可以用滑鼠或手指按住畫面上的按鍵。
+
+| 按鍵 | 作用 |
+|---|---|
+| `W`、`S` | 前進、後退 |
+| `A`、`D` | 往左、往右平移 |
+| `Q`、`E` | 左轉、右轉 |
+| 空白鍵 | 全部放開 |
+| `H` 或 `Esc` | 停住，按「繼續」才會再動 |
+
+| 速度 | 平移 | 旋轉 |
+|---|---|---|
+| 慢 | $0.05\ \mathrm{m/s}$ | $0.2\ \mathrm{rad/s}$ （約 $11^\circ/\mathrm{s}$ ） |
+| 快 | $0.1\ \mathrm{m/s}$ | $0.4\ \mathrm{rad/s}$ （約 $23^\circ/\mathrm{s}$ ） |
+
+「快」就是用 Quest 搖桿推到底的速度。斜著走不會比直走快。
+
+**放開就停**，底盤會照控制器的減速度滑行一小段。切到別的視窗、換頁籤、關掉頁面、網路中斷也一樣會停，
+因為頁面每 0.1 秒要重新說一次按著哪些鍵，超過 0.3 秒沒有說就當作放開。演練裡放開後 0.3 到 0.4 秒停下，
+頁面突然消失時約 0.6 秒。超過 10 秒沒有頁面在控制，底盤會停住，要按「繼續」。
+同時只有一個頁面能控制，其他開著的頁面只能看，但是每一頁的「停住」都有效。
+
+控制底盤時不能收資料，也不能校正。用完按「結束」，再到 Thor 改回原本的指令。
+Thor 用 `wbc` 啟動時這個頁籤也能用，差別是手臂由控制器維持姿勢，跟著底盤走。
+
+沒有頁面時，在控制電腦執行
+`G7_CONTROL_MODE=base-only uv run scripts/control_base.py --remote-hardware`，
+選好 `keyboard` 之後用 `wbc start` 與 `drive w`。
+
 ## 收資料
 
 第一次使用前，先檢查 [`console.toml`](../../console.toml) 的 OptiTrack 驅動路徑，
 以及 `config.toml` 的 `[hommi]` 裡三台相機的序號與 `head_camera`。底座與兩個夾爪在 Motive 的名稱
 設在 `config.toml` 的 `[optitrack]`，其他剛體在操作台不用設定。
+兩台電腦接機器人網路的網路卡寫在 [`network.yaml`](../../network.yaml)，指令前面不必再打 `G7_DDS_INTERFACE`。
 
 **每個物件的剛體都要先寫進 OptiTrack 驅動的設定**，驅動只送出列在裡面的剛體。
 在控制電腦的 `mocap_optitrack_driver/config/mocap_optitrack_driver_params.yaml` 加上名稱
@@ -117,8 +162,7 @@ rigid_bodies:
 ```
 
 ```bash
-NIC=enx7cc2c65314b0  # 控制電腦接機器人網路的網卡
-G7_DDS_INTERFACE=$NIC uv run scripts/task_monitor.py console --open
+uv run scripts/task_monitor.py console --open
 ```
 
 1. 在「程式」依序啟動 OptiTrack、相機、手臂控制。手臂控制啟動後先停住，
@@ -169,7 +213,7 @@ G7_DDS_INTERFACE=$NIC uv run scripts/task_monitor.py console --open
 不開頁面也能錄，按 Enter 開始與結束：
 
 ```bash
-G7_DDS_INTERFACE=$NIC uv run scripts/task_monitor.py record --task "倒水"
+uv run scripts/task_monitor.py record --task "倒水"
 ```
 
 ### 相機
@@ -192,7 +236,7 @@ ssh 斷線或操作台關掉時，`real_robot.py` 會繼續執行並維持手臂
 
 ```bash
 ssh -L 8765:localhost:8765 <控制電腦>                              # 較安全，再開印出的網址
-G7_DDS_INTERFACE=$NIC uv run scripts/task_monitor.py console --host 0.0.0.0   # 用控制電腦的 IP 開
+uv run scripts/task_monitor.py console --host 0.0.0.0   # 用控制電腦的 IP 開
 ```
 
 頁面沒有加密，第二種請只在實驗室網路使用。
@@ -205,7 +249,7 @@ G7_DDS_INTERFACE=$NIC uv run scripts/task_monitor.py console --host 0.0.0.0   # 
 `live` 只接收訊號，不發布任何東西，頁面也沒有能影響機器人的按鍵。單元測試會在兩個 DDS 網域上檢查。
 
 ```bash
-G7_DDS_INTERFACE=$NIC uv run scripts/task_monitor.py live --open
+uv run scripts/task_monitor.py live --open
 uv run scripts/task_monitor.py replay logs/recordings/<試驗>.npz --open
 uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 ```
@@ -220,7 +264,7 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 | 區塊 | 內容 |
 |---|---|
 | 最上方 | 需要注意的事，嚴重的排前面。看舊試驗時，現在的手臂出問題也會顯示 |
-| 收資料、校正、程式 | 見上文。只有 `console` 有 |
+| 收資料、校正、底盤、程式 | 見上文。只有 `console` 有 |
 | 四個數字 | 追蹤到幾個剛體、mocap 與關節角相差多少、誤差最大的關節 $q_{\mathrm{cmd}} - q$ 、力矩最大的關節與最靠近極限的關節 |
 | 立體圖 | 由關節角算出的手臂，和 OptiTrack 看到的每個剛體畫在一起，彩色細線是物件最近 5 秒的軌跡。拖曳旋轉，滾輪縮放，也可以跟著選到的剛體 |
 | Mocap 剛體 | 每個剛體的頻率、最近 7 秒追蹤到的比例、以底座為原點的位置 $x$ 、 $y$ 、 $z$ （mm）、是否必要。點一列就選到它 |
@@ -275,6 +319,7 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 | `robot.js`、`scene.js`、`curves.js` | 四個數字、剛體表與關節、立體圖、曲線 |
 | `console.js` | 收資料、程式、相機、試驗清單 |
 | `calibrate.js` | 校正 |
+| `drive.js` | 底盤 |
 | `layout.js` | 區塊的位置與大小。預設版面是 `USUAL`，各區塊的最小寬高是 `PANELS` |
 | `app.js` | 資料從哪裡來、目前顯示哪個時刻 |
 | `demo.js` | 只放進試用檔，模擬機器人與程式 |
@@ -287,6 +332,7 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 
 - 接上真的手臂、OptiTrack、D435i 與 ZED 2 各確認一次，包括從頁面啟動 Thor 上的程式。
 - 校正只用假手臂和假標記走過，第一次在實機上做時請站在急停開關旁邊。
+- 底盤只用假輪子和假 IMU 走過。第一次先把輪子架空，確認六個方向都對，再放到地上用慢速試。
 - 用第一批實機錄檔重新確認示警門檻，尤其是 `off_mm`：之前量到的雙手誤差約 $2\ \mathrm{cm}$ ，離預設值不遠。
 
 把 `.npz` 與影片轉成 LeRobot 資料集：見 [`g7_openarm_policy`](../g7_openarm_policy/README.md)。

@@ -2,7 +2,7 @@
 
     uv run scripts/joint_sweep.py plan                       # check the plan, no robot
     uv run scripts/joint_sweep.py run --sim                  # the whole thing in MuJoCo
-    G7_DDS_INTERFACE=$NIC uv run scripts/joint_sweep.py run --remote-hardware
+    uv run scripts/joint_sweep.py run --remote-hardware
     uv run scripts/joint_sweep.py analyze [recording.csv]    # fit again, offline
     ... run --remote-hardware --tilt 0.8 -1.2                # base roll, pitch [deg]
 
@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import sys
 import time
@@ -387,6 +388,8 @@ def _recording_path(sim: bool) -> Path:
 def cmd_run(args: argparse.Namespace) -> int:
     if args.sim and args.tilt is not None:
         raise SystemExit("--tilt is the real base's: the simulated base stands level")
+    if args.sim:  # off the robot's network, where the real one would hear its commands
+        os.environ.setdefault("G7_DDS_INTERFACE", "lo")
     spec_path, spec = _load_spec(args)
     speed = _speed(spec)
     plan = _make_plan(spec)
@@ -695,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
     where.add_argument(
         "--remote-hardware",
         action="store_true",
-        help="the hardware interface runs on Thor (scripts/real_robot.py); set G7_DDS_INTERFACE",
+        help="the hardware interface runs on Thor (scripts/real_robot.py)",
     )
     p.add_argument("--no-record", action="store_true", help="only move")
     p.add_argument("--stay", action="store_true", help="stay at the base pose at the end")

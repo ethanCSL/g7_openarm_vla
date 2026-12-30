@@ -8,7 +8,7 @@ initial_gripper = 0.0 # normalized openness: 0.010=closed, 1.0=open
 [dds]
 # Optional deployment overrides for g7_openarm_config/config.py.
 # domain_id = 0
-# interface = "lo"
+# The network card of each computer is in network.yaml.
 # Unicast DDS, no multicast: the robot-LAN address of every computer on the
 # robot domain, this one's included (controller 192.168.0.101, Thor
 # 192.168.0.102). Both computers must list them, or they do not find each

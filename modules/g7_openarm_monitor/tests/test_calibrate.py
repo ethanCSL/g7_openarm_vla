@@ -427,7 +427,7 @@ def test_the_page_goes_on_with_the_new_calibration(room, page):
 
 
 def test_an_answer_from_before_a_command_is_not_taken_for_its_result(tmp_path, monkeypatch):
-    all_ = programs.Programs(settings.load(ROOT / "console.toml"), 98, "lo", tmp_path)
+    all_ = programs.Programs(settings.load(ROOT / "console.toml"), 98, tmp_path)
     fake = [sys.executable, str(Path(__file__).with_name("fake_operator.py"))]
     monkeypatch.setattr(all_, "command", lambda *_: fake)
     all_.hurry = True

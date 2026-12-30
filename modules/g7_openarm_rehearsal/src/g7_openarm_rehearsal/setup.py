@@ -28,9 +28,10 @@ from .lab import LAB_ENV, LAB_FILE, LOWEST_DOMAIN, TASKS, load, set_faults
 REPOSITORY = Path(__file__).resolve().parents[4]
 FAKES = Path(__file__).resolve().parent / "fakes"
 # What a rehearsal may write or change is copied; the rest is the repository's.
-COPIED = ("config.toml", "console.toml", "contact_data.toml")
+COPIED = ("config.toml", "console.toml", "contact_data.toml", "network.yaml")
 LEFT_OUT = ("logs", ".git", "uv.lock", ".venv", "pyproject.toml")
 ROBOT_DOMAIN, MOTIVE_DOMAIN = 87, 88  # residual_rl.py rehearse has 77
+TYPED = ("G7_DDS_INTERFACE", "G7_DDS_PEERS", "G7_CONTROL_MODE")  # the files decide, as in the lab
 PATIENCE_S = 0.4  # instead of the 50 ms after which the real programs hold the arms
 
 
@@ -56,7 +57,7 @@ def replace(text: str, section: str, key: str, value: str) -> str:
     return changed
 
 
-def _computer(folder: Path, config: str, console: str) -> None:
+def _computer(folder: Path, config: str, console: str, card: str) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     for entry in REPOSITORY.iterdir():
         target = folder / entry.name
@@ -65,9 +66,11 @@ def _computer(folder: Path, config: str, console: str) -> None:
         if not target.exists():
             target.symlink_to(entry)
     for name in COPIED:
+        (folder / name).unlink(missing_ok=True)  # never through a link into the repository
         shutil.copy(REPOSITORY / name, folder / name)
     (folder / "config.toml").write_text(config)
     (folder / "console.toml").write_text(console)
+    (folder / "network.yaml").write_text(f"interfaces:\n  both: {card}\n")
     venv = folder / ".venv"
     if not venv.exists():
         venv.symlink_to(Path(sys.prefix))
@@ -141,7 +144,6 @@ def make(folder: Path, task: str = "bolt", held_by: str = "left", seed: int = 1)
     console = replace(console, "mocap", "setup", f'["{ws / "setup.bash"}"]')
     console = replace(console, "robot", "ssh", '"pretended-thor"')
     console = replace(console, "robot", "directory", f'"{folder / "thor"}"')
-    console = replace(console, "robot", "interface", f'"{card}"')
 
     # Three films at full rate take a computer of their own.
     console = replace(console, "cameras", "fps", "10")
@@ -150,7 +152,7 @@ def make(folder: Path, task: str = "bolt", held_by: str = "left", seed: int = 1)
     (folder / "zeros.json").unlink(missing_ok=True)
     set_faults(folder, {})
     for computer in ("controller", "thor"):
-        _computer(folder / computer, config, console)
+        _computer(folder / computer, config, console, card)
     if task != "bolt":  # what the person measures on the parts
         ahead = -1e3 * float(marker_frames(load(folder))[TASKS[task]["moving"]][2, 3])
         settings = (REPOSITORY / f"contact_{task}.toml").read_text()
@@ -168,18 +170,16 @@ def make(folder: Path, task: str = "bolt", held_by: str = "left", seed: int = 1)
     (folder / "env.sh").write_text(
         f"# source this in <folder>/controller or <folder>/thor\n{tools}"
         f'export REHEARSAL_PYTHON="{sys.executable}"\n'
-        f'export PYTHONPATH="{FAKES}"\nexport G7_DDS_INTERFACE={card}\nunset G7_DDS_PEERS\n'
+        f'export PYTHONPATH="{FAKES}"\nunset {" ".join(TYPED)}\n'
     )
 
 
 def environment(folder: Path) -> dict[str, str]:
     """env.sh, for a program started from Python."""
-    card, _ = network_card()
-    env = {k: v for k, v in os.environ.items() if k != "G7_DDS_PEERS"}
+    env = {k: v for k, v in os.environ.items() if k not in TYPED}
     return env | {
         LAB_ENV: str(folder.resolve()),
         "PATH": f"{FAKES / 'bin'}{os.pathsep}{env.get('PATH', '')}",
         "REHEARSAL_PYTHON": sys.executable,
         "PYTHONPATH": str(FAKES),
-        "G7_DDS_INTERFACE": card,
     }

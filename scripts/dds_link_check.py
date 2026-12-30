@@ -3,7 +3,7 @@
 For checking the DDS link between the robot computer and this one, e.g. after
 switching to unicast ([dds] peers in config.toml):
 
-    G7_DDS_INTERFACE=enx7cc2c65314b0 uv run scripts/dds_link_check.py --minutes 10
+    uv run scripts/dds_link_check.py --minutes 10
 
 It only subscribes; it sends nothing to the robot and can run next to real.py.
 Every second it prints the rate; every gap longer than --gap-ms is printed

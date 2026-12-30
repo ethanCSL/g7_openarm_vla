@@ -34,12 +34,11 @@ uv run scripts/contact_data.py demo --plots
 底座與兩個夾爪的名稱沿用 `config.toml` 的 `[optitrack]`。
 
 ```bash
-NIC=enx7cc2c65314b0  # 控制電腦接機器人網路的網卡
 uv run scripts/contact_data.py record threaded                        # 用手轉，不需要手臂
 uv run scripts/contact_data.py record touch
-G7_DDS_INTERFACE=$NIC uv run scripts/contact_data.py record free      # 批次 A
-G7_DDS_INTERFACE=$NIC uv run scripts/contact_data.py record --batch C  # 螺栓固定在治具上
-G7_DDS_INTERFACE=$NIC uv run scripts/contact_data.py record --batch D  # 左手夾著螺栓
+uv run scripts/contact_data.py record free      # 批次 A
+uv run scripts/contact_data.py record --batch C  # 螺栓固定在治具上
+uv run scripts/contact_data.py record --batch D  # 左手夾著螺栓
 ```
 
 按 Enter 開始，再按 Enter 結束，然後可以接著錄下一次。`d` 加 Enter 會把剛才那份移到
@@ -133,8 +132,8 @@ uv run scripts/contact_data.py dataset
 **第一筆與最後一筆不掛東西**：
 
 ```bash
-G7_DDS_INTERFACE=$NIC uv run scripts/contact_data.py record weight --set arm=right --set kg=0
-G7_DDS_INTERFACE=$NIC uv run scripts/contact_data.py record weight --set arm=right --set kg=0.5
+uv run scripts/contact_data.py record weight --set arm=right --set kg=0
+uv run scripts/contact_data.py record weight --set arm=right --set kg=0.5
 uv run scripts/contact_data.py weights logs/contact/calibration/weight-*.npz --tilt <roll> <pitch>
 ```
 

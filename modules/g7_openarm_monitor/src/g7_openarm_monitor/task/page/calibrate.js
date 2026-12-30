@@ -78,6 +78,17 @@ function resultText({ result, skipped, good_mm }) {
 }
 
 const COPY = `<button type="button" class="copy">複製</button>`;
+function copyButtons(box) {
+  box.addEventListener("click", async (e) => {
+    const button = e.target.closest(".copy");
+    if (!button) return;
+    const text = button.previousElementSibling.textContent;
+    await navigator.clipboard?.writeText(text).catch(() => {});
+    backend.copied?.(text);
+    button.textContent = "已複製";
+    setTimeout(() => (button.textContent = "複製"), 1500);
+  });
+}
 const afterZeros = (command) => `<ol>
   <li>在 Thor 的終端機貼上：<div class="copied"><code>${esc(command)}</code>${COPY}</div></li>
   <li>停掉手臂控制和 Thor 的 <code>real_robot.py</code>，再重新啟動。</li>
@@ -157,7 +168,7 @@ function drawCalibrate() {
     if (asks == null) delete el.dataset.sure;
     else el.dataset.sure = asks;
     put(el, words);
-    el.disabled = !mayAct() || (what === "begin" && (!c.choices.length || app.console.session.phase !== "idle"));
+    el.disabled = !mayAct() || (what === "begin" && (!c.choices.length || app.console.session.phase !== "idle" || driverBusy()));
   });
   const more = { idle: c.zeros_command ? afterZeros(c.zeros_command) : BEFORE, review: c.result && resultText(c) };
   put($("cal-more"), more[c.phase] ?? "");
@@ -171,13 +182,7 @@ function pressCalibrate(what) {
 function setupCalibrate() {
   for (const id of ["cal-main", "cal-second", "cal-third"])
     $(id).addEventListener("click", (e) => sure(e.currentTarget) && pressCalibrate(e.currentTarget.dataset.what));
-  $("cal-more").addEventListener("click", async (e) => {
-    const button = e.target.closest(".copy");
-    if (!button) return;
-    await navigator.clipboard?.writeText(button.previousElementSibling.textContent).catch(() => {});
-    button.textContent = "已複製";
-    setTimeout(() => (button.textContent = "複製"), 1500);
-  });
+  copyButtons($("cal-more"));
   // Whoever opens the page in the middle of it sees it.
   if (calibration()?.phase !== "idle" || calibration()?.zeros_command) document.querySelector('[data-tab="calibrate"]').click();
 }

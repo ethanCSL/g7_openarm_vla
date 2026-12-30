@@ -6,11 +6,15 @@ import time
 
 from collections.abc import Callable
 from datetime import datetime
-from g7_openarm_config import general_config
-from g7_openarm_utils.layout import ControlMode
 from multiprocessing.context import SpawnProcess
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+# A simulated robot stays off the robot's network, where the real one would hear its commands.
+os.environ.setdefault("G7_DDS_INTERFACE", "lo")
+
+from g7_openarm_config import general_config
+from g7_openarm_utils.layout import ControlMode
 
 if TYPE_CHECKING:
     # Imported lazily: spawn re-imports this module in every child process.

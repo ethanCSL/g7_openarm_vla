@@ -12,11 +12,13 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -24,6 +26,7 @@ from .byhand import SECONDS, begin
 from .lab import ARMS, load, set_faults
 from .setup import MOTIVE_DOMAIN, REPOSITORY, environment, replace
 from .terminals import Failed, Page, Terminal, wait_for
+from .world import Truth
 
 LAUNCH = ["ros2", "launch", "mocap_optitrack_driver", "optitrack2.launch.py"]
 SHAKEN = 85  # %, tracked: hands that shake as they press cost a trial this much and no more
@@ -501,6 +504,148 @@ def faults(day: Day) -> None:
             day.note(True, "mended: it records again")
 
 
+class Driving:
+    """The keys that a person holds on the page, and where that really takes the base."""
+
+    def __init__(self, page: Page) -> None:
+        self.page, self.beat = page, None
+        self.track: list[tuple[float, np.ndarray]] = []  # time, x y yaw [m, rad]
+        self.hands: list[np.ndarray] = []  # both, in base_link [m]
+        self._over = threading.Event()
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def _watch(self) -> None:
+        truth = Truth("watch")
+        while not self._over.is_set():
+            if told := truth.next():
+                self.track.append((time.monotonic(), np.array(told["base"])))
+                self.hands.append(np.array([told["hands"][arm][:3] for arm in ARMS]))
+        truth.close()
+
+    def close(self) -> None:
+        self._over.set()
+        time.sleep(0.6)
+
+    def phase(self) -> str:
+        return self.page.console["drive"]["phase"]
+
+    def press(self, what: str, phase: str, seconds: float) -> None:
+        self.page.must("drive", what=what, page="rehearsal")
+        wait_for(f"{what}: {phase}", seconds, lambda: self.phase() == phase, 0.05)
+
+    def say(self, keys: str, speed: str = "slow", page: str = "rehearsal") -> None:
+        self.beat = self.page.keys(page=page, keys=keys, speed=speed, beat=self.beat)["beat"]
+
+    def hold(self, keys: str, seconds: float, speed: str = "slow", let_go: bool = True) -> None:
+        """``let_go`` False: the page dies with the keys held."""
+        self.beat = None
+        self.say("")
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            self.say(keys, speed)
+            time.sleep(0.1)
+        if let_go:
+            self.say("")
+
+    def go(self, keys: str, seconds: float, **more: Any) -> tuple[np.ndarray, float]:
+        """How far it went in its own view of the start [m, m, rad], and how long it still
+        rolled once the last word was said [s]."""
+        x, y, yaw = self.track[-1][1]
+        self.hold(keys, seconds, **more)
+        said = time.monotonic()
+        time.sleep(1.2)
+        t = np.array([t for t, _ in self.track])
+        places = np.array([p for _, p in self.track])
+        moving = np.abs(np.gradient(places, axis=0)).max(axis=1) > 2e-5  # 2 mm/s
+        still = t[np.flatnonzero(moving)[-1]] - said if moving.any() else 0.0
+        dx, dy, turned = places[-1] - (x, y, yaw)
+        c, s = np.cos(yaw), np.sin(yaw)
+        return np.array([c * dx + s * dy, c * dy - s * dx, turned]), max(still, 0.0)
+
+
+def drive(day: Day) -> None:
+    """The base from the page's keyboard, with Thor in base-only and with the arms held."""
+
+    def told(way: np.ndarray, still: float) -> str:
+        ahead, left, turned = 100 * way[0], 100 * way[1], np.degrees(way[2])
+        return f"{ahead:.1f} cm ahead, {left:.1f} left, {turned:.1f} deg, rolled on {still:.2f} s"
+
+    def expect(base: Driving, keys: str, wanted: tuple[float, float, float], **more: Any) -> None:
+        way, still = base.go(keys, 2.0, **more)
+        # Two seconds at full speed, less while it speeds up and the wheels turn.
+        full = np.array(wanted) * (0.02, 0.02, np.pi / 90)
+        along, size = float(way @ full), float(full @ full)
+        aside = np.abs(way - along / size * full) if size else np.abs(way)
+        good = bool(size) and 0.7 < along / size < 1.15 and aside[:2].max() < 0.01
+        day.note(good and aside[2] < 0.05 and still < 0.6, f"{keys} {told(way, still)}")
+
+    with day.page() as page:
+        set_faults(day.folder, {"imu": ["on"]})
+        page.must("start", program="robot", options={"mode": "base-only"})
+        wait_for("the refusal", 20, lambda: page.program("robot")["state"] in ("failed", "off"))
+        why = " ".join(page.output("robot"))
+        day.note("Xsens MTi" in why, "without the IMU real_robot.py says so and does not start")
+        problem = page.do("drive", what="begin", page="rehearsal")
+        day.note("Thor" in problem, f"and the page does not begin: {problem}")
+        set_faults(day.folder, {})
+
+        page.must("start", program="robot", options={"mode": "base-only"})
+        wait_for("the base", 30, lambda: page.snap.get("drives") == ["base"])
+        day.note(page.snap["arms"] is None, "Thor drives the base alone")
+        base = Driving(page)
+        try:
+            begun = time.monotonic()
+            base.press("begin", "driving", 90)
+            day.note(True, f"ready to drive after {time.monotonic() - begun:.0f} s")
+            expect(base, "w", (5, 0, 0))
+            expect(base, "d", (0, -5, 0))
+            expect(base, "q", (0, 0, 11.46))
+            expect(base, "sa", (-7.07, 7.07, 0), speed="fast")
+            shown, real = page.console["drive"]["moved"], base.track[-1][1]
+            apart = 100 * float(np.linalg.norm(np.array(shown[:2]) - real[:2]))
+            day.note(apart < 1.0, f"the page shows where it is, {apart:.1f} cm off")
+
+            way, still = base.go("w", 1.0, speed="fast", let_go=False)
+            day.note(still < 0.9, f"the page dies with W held: {told(way, still)}")
+            old, base.beat = base.beat, None
+            time.sleep(0.7)
+            before = base.track[-1][1]
+            page.keys(page="rehearsal", keys="w", speed="fast", beat=old)
+            page.keys(page="another", keys="w", speed="fast", beat=page.keys()["beat"])
+            time.sleep(0.8)
+            far = 1000 * float(np.abs(base.track[-1][1] - before).max())
+            day.note(far < 0.1, f"a late request and another page's move nothing: {far:.2f} mm")
+
+            page.must("arms", command="hold")
+            way, _ = base.go("w", 1.0)
+            day.note(base.phase() == "held" and np.abs(way).max() < 1e-3, "H: it stays held")
+            base.press("go", "driving", 60)
+            expect(base, "e", (0, 0, -11.46))
+            wait_for("holding when left alone", 14, lambda: base.phase() == "held")
+            day.note(page.console["drive"]["message"] == {"code": "alone"}, "left alone: held")
+            base.press("end", "idle", 40)
+            day.note(page.program("arms")["state"] == "off", "ended, and its program too")
+        finally:
+            base.close()
+        Day.end(page, "robot")
+
+        with day.terminal("robot-wbc", ["scripts/real_robot.py"], day.thor, G7_CONTROL_MODE="wbc"):
+            wait_for("base and arms", 40, lambda: len(page.snap.get("drives") or ()) == 3)
+            base = Driving(page)
+            try:
+                base.press("begin", "driving", 90)
+                time.sleep(1.0)
+                since = len(base.hands)
+                expect(base, "w", (10, 0, 0), speed="fast")
+                expect(base, "q", (0, 0, 22.9), speed="fast")
+                hands = np.array(base.hands[since:])
+                far = 1000 * float(np.linalg.norm(hands - hands[0], axis=2).max())
+                day.note(far < 10.0, f"arms held: the hands moved {far:.1f} mm against the base")
+                base.press("end", "idle", 40)
+            finally:
+                base.close()
+
+
 CHAINS: dict[str, Callable[[Day], None]] = {
     "poses": poses,
     "again": again,
@@ -511,6 +656,7 @@ CHAINS: dict[str, Callable[[Day], None]] = {
     "trials": trials,
     "data": data,
     "faults": faults,
+    "drive": drive,
 }
 
 

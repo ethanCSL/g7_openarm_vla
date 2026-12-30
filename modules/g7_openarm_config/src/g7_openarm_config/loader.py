@@ -5,6 +5,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .network import NETWORK_FILENAME, card_here
+
 CONFIG_FILENAME = "config.toml"
 
 
@@ -57,7 +59,17 @@ def load_config_file(
     config_path = find_config_path(path)
 
     with config_path.open("rb") as file:
-        return tomllib.load(file)
+        data = tomllib.load(file)
+
+    # The same config.toml goes on every computer, and network.yaml says which card each has.
+    try:
+        card = card_here(config_path.with_name(NETWORK_FILENAME))
+    except ValueError as error:
+        raise ConfigError(str(error)) from error
+    dds = data.setdefault("dds", {})
+    if card and isinstance(dds, dict):
+        dds["interface"] = card
+    return data
 
 
 def reload_config_file(

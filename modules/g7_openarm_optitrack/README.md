@@ -35,7 +35,7 @@ Two DDS domains meet in `scripts/optitrack.py`:
 | --- | --- | --- |
 | data | `rt/lowstate` from Thor | `/pose_stamped/<body>` from the driver |
 | domain | `[dds] domain_id` (0) | `[optitrack] domain_id` = the driver's `ROS_DOMAIN_ID` (23) |
-| network card | `G7_DDS_INTERFACE` (overrides `[dds] interface`) | `[optitrack] interface`; `""` lets CycloneDDS pick |
+| network card | [`network.yaml`](../../network.yaml) | `[optitrack] interface`; `""` lets CycloneDDS pick |
 
 The driver runs on the controller PC, so the OptiTrack domain needs no network
 setting there. Keep the two domain ids different.
@@ -84,7 +84,7 @@ setting there. Keep the two domain ids different.
 ### Every session
 
 1. **Motive PC.** Motive running, all three rigid bodies tracked.
-2. **Thor.** `G7_DDS_INTERFACE=enP3p6s0 uv run scripts/real_robot.py`. With
+2. **Thor.** `uv run scripts/real_robot.py`. With
    `[dds] peers` in `config.toml` (unicast DDS, see the root README) it prints
    `DDS domain 0: enP3p6s0, unicast peers ...`; the controller's launchers print
    the same peers.
@@ -108,16 +108,14 @@ setting there. Keep the two domain ids different.
    ([below](#stepping-through-the-pose-list)) and runs VR for `dynamic`:
 
    ```bash
-   NIC=enx7cc2c65314b0  # this PC's wired NIC, from `ip -br addr`
-   G7_DDS_INTERFACE=$NIC uv run scripts/real.py --remote-hardware
+   uv run scripts/real.py --remote-hardware
    ```
 
-5. **Controller PC, terminal 3: this tool**, with the same `G7_DDS_INTERFACE`:
+5. **Controller PC, terminal 3: this tool**:
 
    ```bash
-   NIC=enx7cc2c65314b0
-   G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static --auto
-   G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py dynamic
+   uv run scripts/optitrack.py static --auto
+   uv run scripts/optitrack.py dynamic
    ```
 
    It first prints which domain and NIC each side uses, then a status line with
@@ -159,7 +157,7 @@ section and section 4 with one button, no terminals: the tab 校正 of
 [`scripts/task_monitor.py console`](../g7_openarm_monitor/README.md). By hand:
 
 ```bash
-G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static
+uv run scripts/optitrack.py static
 ```
 
 Bring the arms to a pose, hold them still, and press **space** in the window
@@ -204,10 +202,10 @@ list (its docstring says how); the earlier wrist-only list (22 poses near
 The operator console steps the arms through them, **one command per step**;
 `static --auto` captures each pose by itself.
 
-1. Terminal 2: `G7_DDS_INTERFACE=$NIC uv run scripts/real.py --remote-hardware`,
+1. Terminal 2: `uv run scripts/real.py --remote-hardware`,
    then at the `g7>` prompt `home`: the arms go to `initial_pos` and the console
    answers `HOLD`.
-2. Terminal 3: `G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py static --auto`.
+2. Terminal 3: `uv run scripts/optitrack.py static --auto`.
 3. `pose next` in terminal 2. It answers `POSE: moving to pose 1/28, 3 s left`
    and, once the arms have settled, `HOLD (reached pose 1/28 after 3.1 s (worst
    joint L4 0.4 deg off))`. About 1.5 s after the arms stop, terminal 3 prints
@@ -269,7 +267,7 @@ Try a new pose list in simulation first. On the controller PC, keep the
 simulation's DDS on the loopback interface:
 
 ```bash
-G7_DDS_INTERFACE=lo uv run scripts/sim.py   # then home, pose next, ... at g7>
+uv run scripts/sim.py   # then home, pose next, ... at g7>
 ```
 
 and watch each pose and each move in the viewer: arms clear of each other, of
@@ -278,7 +276,7 @@ the body, and of where the table stands in the lab (the simulation shows no tabl
 ## 2. Dynamic: OptiTrack vs FK while moving
 
 ```bash
-G7_DDS_INTERFACE=$NIC uv run scripts/optitrack.py dynamic
+uv run scripts/optitrack.py dynamic
 ```
 
 Uses `logs/optitrack/calibration.json` (or `--calib`). The window shows the
@@ -398,7 +396,7 @@ sticks somewhere inside its friction band.
 uv run scripts/joint_sweep.py plan            # ranges, gravity slope, time, collision and table check
 uv run scripts/joint_sweep.py run --sim       # the whole run in MuJoCo (recorded to logs/joint_sweep/sim/)
 # Thor running scripts/real_robot.py:
-G7_DDS_INTERFACE=$NIC uv run scripts/joint_sweep.py run --remote-hardware --tilt 0.8 -1.2
+uv run scripts/joint_sweep.py run --remote-hardware --tilt 0.8 -1.2
 uv run scripts/joint_sweep.py analyze         # again, on the newest logs/joint_sweep/*-sweep.csv
 uv run scripts/joint_sweep.py analyze --tilt 0.8 -1.2   # with another base tilt
 ```
@@ -459,7 +457,7 @@ forward than the wide pose list ever did (the table is not in the model).
 
 | Status or message | Cause and fix |
 | --- | --- |
-| `rt/lowstate: waiting` | Thor is not running, `G7_DDS_INTERFACE` is not set or names the wrong NIC, `dds.domain_id` differs from Thor's, or the two computers' `[dds] peers` differ (one unicast, one multicast). The root README's [troubleshooting](../../README.md#troubleshooting) applies. |
+| `rt/lowstate: waiting` | Thor is not running, `network.yaml` names the wrong NIC, `dds.domain_id` differs from Thor's, or the two computers' `[dds] peers` differ (one unicast, one multicast). The root README's [troubleshooting](../../README.md#troubleshooting) applies. |
 | `<body>: waiting` | No driver topic: the driver is not running or not `active`, its `ROS_DOMAIN_ID` differs from `optitrack.domain_id`, or the body is missing from its `rigid_bodies:`. Check with `ROS_DOMAIN_ID=23 ros2 topic list`. |
 | `<body>: UNTRACKED in Motive` | The driver sends the body, but Motive is not tracking it: all zeros, or its last pose repeated exactly. Check markers, camera view and the asset in Motive. |
 | `waiting for synchronised data` | One of the streams above is not live. |

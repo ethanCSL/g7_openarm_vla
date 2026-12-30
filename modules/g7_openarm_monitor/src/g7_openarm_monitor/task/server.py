@@ -2,6 +2,7 @@
 
 Without a console, reading is all a browser can do: only GET is answered. With one, POST /do
 asks it for one of its actions, and is answered only with the console's key in a header.
+POST /keys says which keys are held to drive the base, many times a second.
 Another web page cannot send that header, and does not know the key.
 The standard library is enough, so nothing has to be installed for it.
 """
@@ -32,7 +33,7 @@ from .sources import ReplaySource
 PAGE = Path(__file__).parent / "page"
 SCRIPTS = (
     *("core.js", "robot.js", "scene.js", "curves.js"),
-    *("console.js", "calibrate.js", "layout.js", "app.js"),
+    *("console.js", "calibrate.js", "drive.js", "layout.js", "app.js"),
 )
 FILES = {
     "/": ("index.html", "text/html"),
@@ -173,7 +174,11 @@ def _handler(reports: Reports) -> type[BaseHTTPRequestHandler]:
             if console is None:
                 self.send_error(HTTPStatus.NOT_IMPLEMENTED)
                 return
-            if self.path != "/do" or not size.isdigit() or int(size) > LONGEST_REQUEST:
+            if (
+                self.path not in ("/do", "/keys")
+                or not size.isdigit()
+                or int(size) > LONGEST_REQUEST
+            ):
                 self.close_connection = True
                 self.send_error(HTTPStatus.BAD_REQUEST)
                 return
@@ -189,6 +194,9 @@ def _handler(reports: Reports) -> type[BaseHTTPRequestHandler]:
                 self._answer(HTTPStatus.BAD_REQUEST, "看不懂的要求")
                 return
             try:
+                if self.path == "/keys":  # not told to every browser: it comes too often
+                    self._answer(HTTPStatus.OK, "", console.driver.keys(asked))
+                    return
                 console.act(asked)
             except (ProgramError, SessionError) as e:
                 self._answer(HTTPStatus.CONFLICT, str(e))
@@ -196,8 +204,10 @@ def _handler(reports: Reports) -> type[BaseHTTPRequestHandler]:
             reports.tell()
             self._answer(HTTPStatus.OK, "")
 
-        def _answer(self, status: HTTPStatus, problem: str) -> None:
-            body = json.dumps({"problem": problem}, ensure_ascii=False).encode()
+        def _answer(
+            self, status: HTTPStatus, problem: str, more: dict[str, Any] | None = None
+        ) -> None:
+            body = json.dumps({"problem": problem} | (more or {}), ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

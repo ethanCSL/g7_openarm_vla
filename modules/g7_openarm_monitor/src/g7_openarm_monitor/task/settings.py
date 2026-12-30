@@ -27,14 +27,12 @@ class MocapSettings:
 class RobotSettings:
     ssh: str
     directory: str
-    interface: str
 
     def __post_init__(self) -> None:
         # These become part of a command line on the robot computer.
         for name, pattern in (
             ("ssh", r"([\w.][\w.@-]*)?"),
             ("directory", r"~?[\w./-]+"),
-            ("interface", r"[\w.-]+"),
         ):
             value = getattr(self, name)
             if not isinstance(value, str) or not re.fullmatch(pattern, value):

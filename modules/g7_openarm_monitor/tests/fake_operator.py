@@ -28,6 +28,8 @@ while True:
         case ["wbc", "start"]:
             mode = "TRACKING"
             print("WAITING for fresh tracking commands")
+        case ["drive", *_]:
+            print(line.strip())
         case ["source", source]:
             print(f"Selected {source}. ready")
 print("stopped", flush=True)

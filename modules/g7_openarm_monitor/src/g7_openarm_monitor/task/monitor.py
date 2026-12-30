@@ -18,7 +18,14 @@ from g7_openarm_contact.recorder import MOCAP_LEAST_HZ, ROBOT_HZ
 from g7_openarm_contact.recording import JOINT_NAMES, RawRecording
 from g7_openarm_lowlevel.reference_generator import POS_MAX, POS_MIN
 from g7_openarm_optitrack.calibration import Calibration
-from g7_openarm_utils.hardware_link import STATUS_CMD_HOLD, STATUS_MOTOR_LOST
+from g7_openarm_utils.hardware_link import (
+    GROUP_BASE,
+    GROUP_LEFT_ARM,
+    GROUP_RIGHT_ARM,
+    STATUS_CMD_HOLD,
+    STATUS_MOTOR_LOST,
+    describe_groups,
+)
 
 from .feed import Feed
 from .recorder import read_status
@@ -134,6 +141,10 @@ class Monitor:
         objects = self.source.objects()
         rec = self.source.window(now)
         streams = stream_health(rec, now, objects)
+        groups = self.source.groups()
+        base = self._see_base(rec, now) if groups and groups & GROUP_BASE else None
+        if groups and not groups & (GROUP_LEFT_ARM | GROUP_RIGHT_ARM):
+            rec.state = rec.cmd = None  # nobody reads the arms' motors: zeros are no angles
         recorder, events = self._see_recorder(now)
         for name, health in streams.items():
             was = self._lost.get(name, 0)
@@ -157,6 +168,8 @@ class Monitor:
             "clock": round(now, 2) if self.source.kind == "live" else None,
             "streams": streams,
             "arms": arms,
+            "drives": describe_groups(groups).split(", ") if groups else None,
+            "base": base,
             "feed": feed,
             "recorder": recorder,
             "alerts": alerts,
@@ -183,6 +196,21 @@ class Monitor:
         elif was == "recording" and state is None:
             events.append({"t": now, "event": "rec_gone"})
         return status, events
+
+    @staticmethod
+    def _see_base(rec: RawRecording, now: float) -> dict[str, Any] | None:
+        """Where the wheels and the IMU put the base, and its velocity: ahead and left [m, m/s],
+        counterclockwise [deg, deg/s]. Only while the arms' or the base's program runs."""
+        t = rec.extra.get("odom_t")
+        if t is None or t[-1] < now - SILENT_S:
+            return None
+        x, y, _, w, i, j, k = rec.extra["odom_pose"][-1]
+        yaw = np.degrees(np.arctan2(2 * (w * k + i * j), 1 - 2 * (j * j + k * k)))
+        ahead, left, *_, turning = rec.extra["odom_twist"][-1]
+        return {
+            "at": [*_round(np.array([x, y]), 4), round(float(yaw), 2)],
+            "velocity": [*_round(np.array([ahead, left]), 3), round(float(np.degrees(turning)), 1)],
+        }
 
     def _see_arms(self, rec: RawRecording, now: float) -> dict[str, Any] | None:
         """The newest joint angles and commands [deg]; None when the robot is silent."""

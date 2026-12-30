@@ -98,7 +98,10 @@ class Driver:
         hands = told["hands"]
         things = {"openarm_left": hands["left"], "openarm_right": hands["right"], **told["parts"]}
         poses = {name: se3.from_pose(pose) for name, pose in things.items()}
-        return poses | {"base_link": np.eye(4)} | by_hand
+        poses |= {"base_link": np.eye(4)} | by_hand
+        x, y, yaw = told["base"]  # everything rides on it
+        base = se3.from_rotvec(np.array([0.0, 0.0, yaw]), np.array([x, y, 0.0]))
+        return {name: base @ pose for name, pose in poses.items()}
 
     def measure(self, body: str, thing: np.ndarray) -> list[float]:
         lab, rng = self.lab, self._rng

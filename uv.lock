@@ -392,6 +392,12 @@ wheels = [
 name = "g7-openarm-config"
 version = "0.1.0"
 source = { editable = "modules/g7_openarm_config" }
+dependencies = [
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6.0" }]
 
 [[package]]
 name = "g7-openarm-contact"

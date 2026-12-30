@@ -476,7 +476,8 @@ svg text {
   margin-top: 2px;
 }
 #main,
-#cal-main {
+#cal-main,
+#drive-main {
   width: 100%;
   min-height: 52px;
   border: 0;
@@ -562,8 +563,9 @@ svg text {
   pointer-events: none;
 }
 
-/* ---- calibrating */
-#cal-title {
+/* ---- calibrating, and driving the base */
+#cal-title,
+#drive-title {
   margin-top: 6px;
   font-weight: 650;
 }
@@ -573,7 +575,8 @@ svg text {
 [data-phase="paused"] #cal-bar {
   background: var(--warning);
 }
-#cal-main {
+#cal-main,
+#drive-main {
   min-height: 46px;
 }
 #cal-main small {
@@ -582,22 +585,25 @@ svg text {
   opacity: 0.7;
 }
 #cal-now,
-#cal-more {
+#cal-more,
+#drive-now,
+#drive-more {
   display: grid;
   gap: 4px;
   padding: 2px 0 8px;
   font-size: 14px;
 }
-#cal-more {
+#cal-more,
+#drive-more {
   padding-top: 10px;
 }
-#calibrate .warn,
-#calibrate .fine {
+:is(#calibrate, #drive) .warn,
+:is(#calibrate, #drive) .fine {
   display: grid;
   grid-template-columns: 16px 1fr;
   gap: 7px;
 }
-#calibrate svg {
+:is(#calibrate, #drive) svg {
   width: 16px;
   height: 16px;
   margin-top: 2px;
@@ -620,35 +626,119 @@ svg text {
   color: var(--ink);
   font-size: 14px;
 }
-#calibrate :is(ul, ol) {
+:is(#calibrate, #drive) :is(ul, ol) {
   display: grid;
   gap: 5px;
   margin: 0;
   padding: 0 0 0 18px;
 }
-#calibrate li::marker {
+:is(#calibrate, #drive) li::marker {
   color: var(--soft);
 }
-#calibrate table {
+:is(#calibrate, #drive) table {
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
-#calibrate :is(td, th) {
+:is(#calibrate, #drive) :is(td, th) {
   padding: 2px 0 2px 10px;
   text-align: right;
   font-weight: 400;
   white-space: nowrap;
 }
-#calibrate :is(td, th):first-child {
+:is(#calibrate, #drive) :is(td, th):first-child {
   padding-left: 0;
   text-align: left;
 }
-#calibrate th {
+:is(#calibrate, #drive) th {
   color: var(--soft);
   font-size: 13px;
 }
-#calibrate td small {
+:is(#calibrate, #drive) td small {
   display: block;
+}
+#drive-now:empty {
+  display: none;
+}
+#pad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin: 4px 0 6px;
+}
+#pad button {
+  display: grid;
+  gap: 1px;
+  justify-items: center;
+  align-content: center;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 13px;
+  user-select: none;
+  touch-action: none;
+}
+#pad b {
+  font-size: 17px;
+}
+#pad .down {
+  border-color: var(--good);
+  background: var(--good);
+  color: #fff;
+}
+#drive-speed {
+  display: flex;
+  gap: 6px;
+  margin: 6px 0 2px;
+}
+#drive-speed button {
+  flex: 1;
+  padding: 3px 0;
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  background: none;
+  font-size: 14px;
+}
+#drive-speed small {
+  margin-left: 7px;
+  color: var(--soft);
+}
+#drive-speed [aria-checked="true"] {
+  border-color: var(--ink);
+  background: var(--raised);
+}
+#drive table {
+  width: 100%;
+}
+#drive-main {
+  margin-top: 4px;
+}
+#drive td small {
+  display: inline;
+  margin-left: 2px;
+  font-size: 12px;
+  color: var(--soft);
+}
+#drive-buttons {
+  display: flex;
+  gap: 6px;
+}
+#drive-buttons #drive-main {
+  flex: 3;
+  width: auto;
+  min-height: 42px;
+}
+#drive-second {
+  flex: 1;
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  background: none;
+  font-size: 14px;
+}
+#drive[data-phase="driving"] #drive-main {
+  background: var(--critical);
+  color: #fff;
 }
 .copied {
   display: flex;
@@ -663,6 +753,12 @@ svg text {
   border-radius: 7px;
   background: var(--page);
   font-size: 12.5px;
+  white-space: nowrap;
+}
+#drive .copied code { /* typed by hand on Thor: its end must be seen */
+  white-space: normal;
+}
+#drive .copied span {
   white-space: nowrap;
 }
 .copy {
