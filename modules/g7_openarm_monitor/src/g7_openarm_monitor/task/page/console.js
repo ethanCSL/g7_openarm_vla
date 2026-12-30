@@ -340,7 +340,7 @@ function drawCameras() {
             ? figure.previousElementSibling
               ? "" // once is enough
               : cameraWords(problem)
-            : "cameras.yaml 沒有填這台"
+            : "沒有指定相機，按「設定」選"
           : one.state === "error"
             ? cameraWords(one.error)
             : one.state === "ok"
@@ -427,6 +427,7 @@ function setupConsole() {
     if (field) field.value = value ?? "";
   }
   setupChoice();
+  setupPlaces();
   setupCalibrate();
   setupDrive();
   $("settings").addEventListener("change", () => store.set("session", sessionSettings()));

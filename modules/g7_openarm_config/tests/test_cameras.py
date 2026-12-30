@@ -46,6 +46,29 @@ def test_a_place_has_a_port_or_a_serial_number_or_no_camera(tmp_path):
     assert layout(tmp_path, "compression: 21\ncameras: {}").compression == 21
 
 
+def test_what_the_page_has_chosen_holds_instead_and_is_not_in_git(tmp_path):
+    shared = "address: 192.168.0.102\ncameras: {head: {kind: realsense, port: 4-1, rotate: 180}}"
+    before = layout(tmp_path, shared)
+    path = tmp_path / "cameras.yaml"
+    asked = {"cameras": {"left_wrist": {"kind": "realsense", "serial": "0135", "rotate": 90}}}
+    cameras.choose_places(path, asked)
+    found = cameras.read(path)
+    assert found.local and found.address == "192.168.0.102" and path.read_text() == shared
+    assert found.places == {"left_wrist": Place("left_wrist", "realsense", "", "0135", 90)}
+    assert f"/{cameras.LOCAL_FILENAME}" in (ROOT / ".gitignore").read_text().split("\n")
+    for wrong in (
+        {},
+        {"cameras": {"head": {"kind": "webcam"}}},
+        {"cameras": {"head": {"port": {}}}},
+    ):
+        with pytest.raises(ValueError):
+            cameras.choose_places(path, wrong)
+    assert cameras.read(path) == found
+    cameras.choose_places(path, None)
+    cameras.choose_places(path, None)
+    assert cameras.read(path) == before
+
+
 @pytest.mark.parametrize(
     "text",
     [

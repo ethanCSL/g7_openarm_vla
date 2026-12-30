@@ -3,6 +3,10 @@
 The file lies next to config.toml and is the same on every computer. It names a USB port or a
 serial number per place (head, left_wrist, right_wrist), and the computer that the cameras are
 plugged into. The camera program of the operator console, HoMMI and the policy all ask here.
+
+What somebody chooses on the console's page goes into cameras.local.yaml beside it, on the
+computer with the cameras, and holds instead of the places in cameras.yaml. That file is not in
+git, so a choice never stands in the way of an update.
 """
 
 from __future__ import annotations
@@ -12,13 +16,14 @@ import re
 import socket
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 CAMERAS_FILENAME = "cameras.yaml"
+LOCAL_FILENAME = "cameras.local.yaml"
 PLACES = ("head", "left_wrist", "right_wrist")
 KINDS = ("realsense", "zed2")
 TURNS = ("0", "90", "180", "270")
@@ -68,6 +73,7 @@ class Layout:
     places: dict[str, Place]  # without those that have no camera
     head: str = "realsense"  # the kind of the head camera, also while it has no port
     compression: int = COMPRESSION  # of the videos
+    local: bool = False  # chosen on the console's page
 
 
 def _text(value: Any, what: str) -> str:
@@ -80,17 +86,31 @@ def read(path: Path) -> Layout:
     """cameras.yaml, checked. Without the file no place has a camera."""
     if not path.is_file():
         return Layout("", {})
-    try:
-        # Everything as text: a serial number with a zero in front is not a number.
-        data = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-    except yaml.YAMLError as error:
-        raise ValueError(f"{path} is not valid YAML: {error}") from error
-    listed = data.get("cameras") if isinstance(data, dict) else None
-    if not isinstance(listed, dict) or not all(isinstance(c, dict) for c in listed.values()):
-        raise ValueError(f"{path}: `cameras:` must list {', '.join(PLACES)}")
-    address = _text(data.get("address", ""), f"{path}: address")
+    shared = _parse(path.read_text(encoding="utf-8"), path)
+    address = _text(shared.get("address", ""), f"{path}: address")
     if address and not re.fullmatch(r"[\w.-]+", address):
         raise ValueError(f"{path}: {address!r} is not an address")
+    layout = _layout(shared, path, address)
+    local = path.with_name(LOCAL_FILENAME)
+    if not local.is_file():
+        return layout
+    chosen = _parse(local.read_text(encoding="utf-8"), local)
+    return replace(_layout(chosen, local, address), local=True)
+
+
+def _parse(text: str, path: Path | str) -> dict[str, Any]:
+    try:
+        # Everything as text: a serial number with a zero in front is not a number.
+        data = yaml.load(text, Loader=yaml.BaseLoader)
+    except yaml.YAMLError as error:
+        raise ValueError(f"{path} is not valid YAML: {error}") from error
+    return data if isinstance(data, dict) else {}
+
+
+def _layout(data: dict[str, Any], path: Path | str, address: str) -> Layout:
+    listed = data.get("cameras")
+    if not isinstance(listed, dict) or not all(isinstance(c, dict) for c in listed.values()):
+        raise ValueError(f"{path}: `cameras:` must list {', '.join(PLACES)}")
     compression = _text(data.get("compression", ""), f"{path}: compression") or str(COMPRESSION)
     if not compression.isdecimal() or not 1 <= int(compression) <= MOST:
         raise ValueError(f"{path}: compression must be 1 to {MOST}, got {compression!r}")
@@ -122,6 +142,34 @@ def read(path: Path) -> Layout:
             raise ValueError(f"{path}: two cameras have the {key} {', '.join(sorted(twice))}")
     head = _text(listed.get("head", {}).get("kind", KINDS[0]), "head")
     return Layout(address, places, head, int(compression))
+
+
+def choice(asked: Any) -> str:
+    """The text of cameras.local.yaml for ``{"compression": 27, "cameras": {place: {...}}}``.
+    Raises ValueError where it is not a layout."""
+    if not isinstance(asked, dict) or not isinstance(asked.get("cameras"), dict):
+        raise ValueError("a choice has `compression` and `cameras`")
+    data = {"compression": asked.get("compression", COMPRESSION), "cameras": asked["cameras"]}
+    try:
+        text = yaml.safe_dump(data, sort_keys=False)
+    except yaml.YAMLError as error:
+        raise ValueError(f"not a choice of cameras: {error}") from error
+    _layout(_parse(text, "the choice"), "the choice", "")
+    return (
+        "# 由操作台的頁面寫入，代替 cameras.yaml 裡的 cameras 和 compression。\n"  # noqa: RUF001
+        f"# 不進 git。刪掉這個檔案就回到 cameras.yaml 的設定。\n{text}"
+    )
+
+
+def choose_places(path: Path, asked: Any) -> None:
+    """Keeps a choice beside cameras.yaml. None: what cameras.yaml says holds again."""
+    local = path.with_name(LOCAL_FILENAME)
+    if asked is None:
+        local.unlink(missing_ok=True)
+        return
+    partial = local.with_name(f".{local.name}.partial")
+    partial.write_text(choice(asked), encoding="utf-8")
+    partial.replace(local)
 
 
 def load() -> Layout:
@@ -262,4 +310,6 @@ def table(layout: Layout, cameras: list[Plugged]) -> list[str]:
     ]
     if not cameras:
         lines = ["no camera is plugged into this computer"]
+    if layout.local:
+        problems.append(f"places: as chosen on the console's page ({LOCAL_FILENAME})")
     return lines + problems

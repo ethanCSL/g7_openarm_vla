@@ -199,7 +199,24 @@ uv run scripts/task_monitor.py record --task "倒水"
 最多三台：`head`、`left_wrist`、`right_wrist`。頭部可以是 D435i 或 ZED 2，腕部用 D435i，只錄彩色影像。
 ZED 2 錄校正後的左眼。一台斷線不影響其他相機，也不會中止錄製，它會每隔幾秒自動重連。
 
-**哪台相機在哪裡，寫在 [`cameras.yaml`](../../cameras.yaml)。** 先查現在接了哪些，兩台電腦都可以執行：
+#### 在頁面上選相機
+
+在「相機」按「設定」，頁面會列出現在接了哪些相機，每一台都有即時畫面、USB 孔和序號。看畫面替每台選頭部、
+左腕、右腕或不使用，畫面顛倒就選轉幾度，再選影片壓縮的程度，按「套用並重開相機」，幾秒後就換好。
+
+- 選了別台已經佔用的位置時，兩台會對調。ZED 2 只能選頭部。
+- D435i 記的是序號，之後插到別的孔也找得到。ZED 2 讀不到序號，記的是孔。
+- 收資料的時候不能改，先停止。
+- 換了旋轉或對調位置，之後錄的畫面會和之前的不同，同一批資料中途不要改。
+- 選的結果存在**接著相機那台電腦**的 `cameras.local.yaml`，不進 git，所以更新程式碼不會衝突。
+  有這個檔案時，`cameras.yaml` 只剩 `address` 有作用。按「改回 cameras.yaml 的設定」就會刪掉它。
+- 還沒指定位置的相機只在設定開著時打開，關掉設定 15 秒後放開。
+
+相機程式要兩台電腦是同一版。只更新一台時，頁面會說 Thor 的相機程式是別的版本。
+
+#### cameras.yaml
+
+沒有在頁面上選過時，照 [`cameras.yaml`](../../cameras.yaml)。先查現在接了哪些，兩台電腦都可以執行：
 
 ```console
 $ uv run scripts/task_monitor.py cameras --list
@@ -209,7 +226,7 @@ left_wrist: no port and no serial in cameras.yaml, not used
 right_wrist: no port and no serial in cameras.yaml, not used
 ```
 
-再把 `port`（或 `serial`）填到對應的位置。分不出哪台是哪台時，先隨便填，看頁面上的畫面再對調。
+再把 `port`（或 `serial`）填到對應的位置。
 改**接著相機那台電腦**上的檔案，存檔後幾秒內就換過去，不必重開程式；錄到一半不會換。
 
 - 只填 `port`：那個孔插哪一台就用哪一台，換相機不用改。
@@ -221,7 +238,7 @@ right_wrist: no port and no serial in cameras.yaml, not used
   HoMMI 也用轉正的畫面，深度和相機參數會一起轉。頭部的 D435i 是倒著裝的，預設就是 $180$。
 - 要用 USB 3 的孔和線。掉到 USB 2 時頁面會說，同一個實體孔在 USB 2 會是另一個名稱（例如 `2-1` 變成 `1-2`）。
 
-HoMMI 也照這個檔案開相機。一台相機同時只能給一個程式用，跑 HoMMI 或 policy 之前先在頁面停掉相機程式，
+HoMMI 也照這些設定開相機，在頁面上選的一樣有效。一台相機同時只能給一個程式用，跑 HoMMI 或 policy 之前先在頁面停掉相機程式，
 Thor 上的那一個可以留著，沒有操作台連著時它不會佔用相機。
 
 #### 相機接在 Thor 上
@@ -378,6 +395,7 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 | `core.js` | 用語、示警與事件的文字、一次試驗的資料 |
 | `robot.js`、`scene.js`、`curves.js` | 四個數字、剛體表與關節、立體圖、曲線 |
 | `bodies.js` | 新增或移除剛體 |
+| `places.js` | 選哪台相機在哪裡 |
 | `console.js` | 收資料、程式、相機、試驗清單 |
 | `calibrate.js` | 校正 |
 | `drive.js` | 底盤 |
@@ -392,7 +410,8 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 ## 還沒做的事
 
 - 三台相機同時接上，以及 ZED 2，都還沒有試過。
-- 從頁面啟動 Thor 上的程式只用假的 Thor 試過。
+- 在頁面上選相機只用假的相機和假的 Thor 試過。
+- 從頁面啟動 Thor 上的 `real_robot.py` 只用假的 Thor 試過，相機程式在實機上啟動和停止過。
 - 新增或移除剛體只用假的 Motive 和假驅動試過，還沒有讀過真的 Motive 的名單。
 - 校正在實機上走過，結果還要用新的錄檔確認。
 - 底盤只用假輪子和假 IMU 走過。第一次先把輪子架空，確認六個方向都對，再放到地上用慢速試。

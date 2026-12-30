@@ -238,3 +238,6 @@ logs/
 
 # Datasets of scripts/policy.py
 datasets/
+
+# Which camera is where, chosen on the operator console's page (cameras.yaml is the default)
+/cameras.local.yaml

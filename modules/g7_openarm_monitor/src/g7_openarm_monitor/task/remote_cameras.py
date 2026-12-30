@@ -37,10 +37,10 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from g7_openarm_config import cameras as layout
 
-from .cameras import NAMES, PREVIEW_HZ, PREVIEWS, Cameras, store
+from .cameras import NAMES, PREVIEW_HZ, PREVIEWS, SPARES, Cameras, store
 
 PORT = 8766
-VERSION = "1"  # of what the two computers say to each other
+VERSION = "2"  # of what the two computers say to each other
 HEADER = "X-G7-Cameras"  # a web page that somebody has open cannot send it
 SERVED = PREVIEWS.with_name(f"{PREVIEWS.name}-served")
 ASK_S = 0.25
@@ -58,6 +58,8 @@ SO_MAX_PACING_RATE = 47  # linux/socket.h, not in Python's socket module
 BULK = 2  # linux/pkt_sched.h TC_PRIO_BULK: sent when nothing else waits
 SILENT = "cannot reach the camera program at {address}: {why}"
 STARTING = "starting the camera program"
+UNSENT = "the choice did not reach the other computer"
+SPARE_EVERY = 5  # pictures of a camera that has no place: they are only to tell it from others
 
 
 # ------------------------------------------------------------- where the cameras are
@@ -118,11 +120,21 @@ class Service:
                     self._lines.put(f"start {trial}")
             opened, last = self._lines is not None, self._last
         self._came.set()
-        status = self._status() if opened else None
+        status = self._read_status() if opened else None
         answer = {"version": VERSION, "heard": heard, "last": last, "status": status}
         return answer | {"sent": time.time()}
 
-    def _status(self) -> dict[str, Any] | None:
+    def tell(self, asked: dict[str, Any]) -> None:
+        """What the page says about which camera is where, see Cameras.run."""
+        line = asked["line"]
+        if line.partition(" ")[0] not in ("look", "layout") or "\n" in line:
+            raise ValueError(f"not for the cameras: {line!r}")
+        with self._lock:
+            if self._holder != asked.get("who") or self._lines is None:
+                raise ValueError("the cameras are not open for this console")
+            self._lines.put(line)
+
+    def _read_status(self) -> dict[str, Any] | None:
         try:
             status = json.loads((self._previews / "status.json").read_text())
         except (OSError, ValueError):
@@ -133,7 +145,7 @@ class Service:
         return time.monotonic() - self._heard < LEASE_S
 
     def picture(self, name: str) -> bytes | None:
-        if name in NAMES:
+        if name in NAMES or name in SPARES:
             with contextlib.suppress(OSError):
                 return (self._previews / f"{name}.jpg").read_bytes()
         return None
@@ -222,6 +234,9 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 asked = json.loads(self.rfile.read(int(size)))
                 if self.path == "/ask":
                     self._json(service.ask(asked, heard))
+                elif self.path == "/tell":
+                    service.tell(asked)
+                    self._json({})
                 elif self.path == "/copied":
                     service.copied(str(asked["trial"]))
                     self._json({})
@@ -298,6 +313,10 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
 class Refused(RuntimeError):
     """The other computer answers, but not with what was asked for."""
+
+
+class OtherVersion(Refused):
+    """Older or newer than this program."""
 
 
 class Line:
@@ -393,6 +412,8 @@ class Remote:
         self._last: dict[str, Any] | None = None
         self._problem = self._cannot = ""
         self._told: str | None = None
+        self._say: queue.Queue[str] = queue.Queue()  # to the cameras there
+        self._unsent = ""
         self.copying = Copying(Line(address, port), out, self._may_copy)
         self._stop, self._wake = threading.Event(), threading.Event()
         previews.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -414,6 +435,8 @@ class Remote:
                     self._want = trial
                 elif word == "stop":
                     self._want = None
+                elif word in ("look", "layout"):
+                    self._say.put(line)
                 self._wake.set()
         finally:
             self._want = None
@@ -435,8 +458,17 @@ class Remote:
             try:
                 self._ask(line)
                 self._heard, self._problem = time.monotonic(), self._status.get("problem", "")
+            except OtherVersion as e:
+                self._silent(e)
+                self._tell()
+                # Left alone it ends, if the page has started it, and then the new one starts.
+                with contextlib.suppress(OSError, Refused, ValueError):
+                    line.post("/ask", {"who": self._who, "trial": None, "bye": True})
+                self._stop.wait(ALONE_S + 5.0)
+                continue
             except (OSError, Refused, ValueError, KeyError) as e:
                 self._silent(e)
+            self._pass_on(line)
             self._tell()
             # A trial may begin at once: until its clock is known the other computer is asked often.
             self._wake.wait(ASK_S if self.clock.settled or self._problem else 0.02)
@@ -445,6 +477,18 @@ class Remote:
             line.post("/ask", {"who": self._who, "trial": None, "bye": True})
         line.close()
 
+    def _pass_on(self, line: Line) -> None:
+        """Not kept for later: by then the person may have seen that nothing happened."""
+        while not self._say.empty():
+            said = self._say.get()
+            try:
+                line.post("/tell", {"who": self._who, "line": said})
+                lost = False
+            except (OSError, Refused, ValueError):
+                lost = True
+            if said != "look":
+                self._unsent = UNSENT if lost else ""
+
     def _ask(self, line: Line) -> None:
         best = self.clock.best()
         asked = {"who": self._who, "trial": self._want, "ahead": best and best[0]}
@@ -452,7 +496,7 @@ class Remote:
         answer = line.post("/ask", asked)
         back = time.time()
         if answer.get("version") != VERSION:
-            raise Refused("it is another version: update both computers and start it again")
+            raise OtherVersion("it is another version: update both computers and start it again")
         if answer.get("busy"):
             raise Refused("another console uses the cameras")
         self.clock.add(sent, answer["heard"], answer["sent"], back)
@@ -487,13 +531,16 @@ class Remote:
             "clock": best and [round(1e3 * value, 2) for value in best],
             "copying": self.copying.state(),
         }
+        if self._unsent and status.get("setup"):
+            status["setup"] = status["setup"] | {"error": self._unsent}
         store(self._previews / "status.json", json.dumps(status).encode())
 
     def _look(self) -> None:
-        line, due = Line(self._address, self._port), time.monotonic()
+        line, due, rounds = Line(self._address, self._port), time.monotonic(), 0
         while not self._stop.is_set():
-            cameras = self._status["cameras"] or {}
-            for name in NAMES:
+            cameras = (self._status["cameras"] or {}) | (self._status.get("spares") or {})
+            rounds += 1
+            for name in (*NAMES, *(SPARES if rounds % SPARE_EVERY == 0 else ())):
                 path = self._previews / f"{name}.jpg"
                 if cameras.get(name, {}).get("state") != "ok":
                     path.unlink(missing_ok=True)

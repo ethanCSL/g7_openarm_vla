@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import queue
 import re
@@ -20,6 +21,8 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -32,6 +35,9 @@ from g7_openarm_config import load_config_file
 from .video import Video
 
 NAMES = layout.PLACES
+# Cameras that have no place yet, on show while somebody chooses.
+SPARES = tuple(f"spare_{i}" for i in range(1, 5))
+LOOKING_S = 15.0  # after the page has asked for the last time
 PREVIEWS = Path("/dev/shm" if Path("/dev/shm").is_dir() else "/tmp") / f"g7-cameras-{os.getuid()}"
 PREVIEW_HZ, PREVIEW_WIDTH, PREVIEW_QUALITY = 10.0, 480, 75
 RETRY_S = 3.0
@@ -243,9 +249,28 @@ class Station:
             video, self._video = self._video, None
         return video.finish() if video else None
 
-    def close(self) -> None:
+    def is_at(self, camera: layout.Plugged) -> bool:
+        """Whether this is the camera whose picture it shows."""
+        where = self._where
+        if camera.serial and where.get("serial"):
+            return camera.serial == where["serial"]
+        return bool(camera.port) and camera.port == where.get("port")
+
+    def end(self) -> None:
         self._stop.set()
+
+    def close(self) -> None:
+        self.end()
         self._thread.join(3.0)
+
+
+def close(stations: list[Station], previews: Path) -> None:
+    """All at once, and their pictures are gone."""
+    for station in stations:
+        station.end()
+    for station in stations:
+        station.close()
+        (previews / f"{station.name}.jpg").unlink(missing_ok=True)
 
 
 def store(path: Path, data: bytes) -> None:
@@ -271,6 +296,9 @@ class Cameras:
         self._trial: str | None = None
         self._last: dict[str, Any] | None = None
         self._missing: dict[str, str] = {}  # cameras without a picture as the trial began
+        self._spares: dict[str, tuple[layout.Plugged, Station]] = {}
+        self._plugged: list[layout.Plugged] | None = None  # None: nobody chooses
+        self._looked, self._asking, self._wrong = -math.inf, False, ""
         previews.mkdir(mode=0o700, parents=True, exist_ok=True)
         if previews.stat().st_uid != os.getuid():
             raise SystemExit(f"{previews} belongs to somebody else")
@@ -287,6 +315,7 @@ class Cameras:
                 self._missing[station.name] = problem
                 print(f"{station.name}: not recorded, {problem}")
         print(f"recording {folder}")
+        self._show_spares()  # none while recording
 
     def stop(self) -> None:
         if self._trial is None:
@@ -305,20 +334,100 @@ class Cameras:
         cameras = {station.name: station.status() for station in self.stations}
         status = {"updated": time.time(), "cameras": cameras, "trial": self._trial}
         status |= {"last": self._last, "problem": self._placed.problem if self._placed else ""}
+        status |= {"spares": {name: s.status() for name, (_, s) in self._spares.items()}}
+        status |= {"setup": self._setup()}
         store(self._previews / "status.json", json.dumps(status).encode())
 
     def _look_again(self) -> None:
         """At cameras.yaml: a camera may have got another place."""
         if self._placed is None or self._trial is not None:
             return
-        if (stations := self._placed.stations()) is not None:
-            for station in self.stations:
-                station.close()
-                (self._previews / f"{station.name}.jpg").unlink(missing_ok=True)
-            self.stations = stations
+        if (make := self._placed.changed()) is not None:
+            # These first: a camera can be open only once, and may be going to another place.
+            close([*self.stations, *(s for _, s in self._spares.values())], self._previews)
+            self._spares.clear()
+            self.stations = make()
+
+    # ------------------------------------------------- choosing which one is where
+
+    def look(self) -> None:
+        """Somebody chooses: tell what is plugged in, and show also the cameras without a place."""
+        if self._placed is None or self._trial is not None:
+            return
+        self._looked = time.monotonic()
+        if self._asking:
+            return
+        self._asking = True
+
+        def ask() -> None:
+            try:
+                self._plugged = layout.plugged()
+            except RuntimeError as e:  # librealsense's own
+                self._wrong = str(e)
+            finally:
+                self._asking = False
+
+        threading.Thread(target=ask, daemon=True).start()
+
+    def choose(self, asked: Any) -> None:
+        """A choice of the page, see layout.choice."""
+        if self._placed is None or self._trial is not None:
+            return
+        try:
+            self._placed.choose(asked)
+            self._wrong = ""
+        except (OSError, ValueError) as e:
+            self._wrong = str(e)
+        self._look_again()
+
+    def _place_of(self, camera: layout.Plugged) -> str | None:
+        assert self._placed and self._plugged is not None
+        for place in self._placed.layout.places.values():
+            with contextlib.suppress(layout.CameraError):
+                if layout.choose(place, self._plugged) == camera:
+                    return place.name
+        return None
+
+    def _show_spares(self) -> None:
+        if self._trial is not None or time.monotonic() - self._looked > LOOKING_S:
+            self._plugged = None
+        spare = [c for c in self._plugged or [] if self._place_of(c) is None]
+        gone = [name for name, (camera, _) in self._spares.items() if camera not in spare]
+        close([self._spares.pop(name)[1] for name in gone], self._previews)
+        shown = [camera for camera, _ in self._spares.values()]
+        free = [name for name in SPARES if name not in self._spares]
+        for name, camera in zip(free, (c for c in spare if c not in shown), strict=False):
+            assert self._placed
+            self._spares[name] = camera, self._placed.spare(name, camera)
+
+    def _setup(self) -> dict[str, Any] | None:
+        """For the page. None where the pictures do not come from cameras.yaml."""
+        if self._placed is None:
+            return None
+        said, listed = self._placed.layout, None
+        if self._plugged is not None:
+            shown = {name: station for name, (_, station) in self._spares.items()}
+            shown |= {station.name: station for station in self.stations}
+            listed = [
+                asdict(camera)
+                | {
+                    "place": self._place_of(camera),
+                    "picture": next((n for n, s in shown.items() if s.is_at(camera)), None),
+                }
+                for camera in self._plugged
+            ]
+        return {
+            "places": {name: asdict(place) for name, place in said.places.items()},
+            "compression": said.compression,
+            "local": said.local,
+            "plugged": listed,
+            "error": self._wrong,
+        }
+
+    # --------------------------------------------------------------------- pictures
 
     def show(self) -> None:
-        for station in self.stations:
+        for station in [*self.stations, *(s for _, s in self._spares.values())]:
             path = self._previews / f"{station.name}.jpg"
             if data := station.preview():
                 store(path, data)
@@ -341,19 +450,24 @@ class Cameras:
                         print(e)
                 elif word == "stop":
                     self.stop()
+                elif word == "look":
+                    self.look()
+                elif word == "layout":
+                    with contextlib.suppress(json.JSONDecodeError):
+                        self.choose(json.loads(trial))
                 continue
             self.show()
             now = time.monotonic()
             due = max(due + 1.0 / PREVIEW_HZ, now)
             if now >= told:
                 self._look_again()
+                self._show_spares()
                 self.report()
                 told = now + 0.5
 
     def close(self) -> None:
         self.stop()
-        for station in self.stations:
-            station.close()
+        close([*self.stations, *(s for _, s in self._spares.values())], self._previews)
         for path in self._previews.glob("*"):
             path.unlink(missing_ok=True)
 
@@ -392,16 +506,33 @@ class Placed:
         ahead: Callable[[], float] = lambda: 0.0,
     ) -> None:
         self._path, self._size, self._fps, self._ahead = path, size, fps, ahead
-        self._seen: tuple[int, int] | None = None
+        self._seen: list[tuple[int, int]] | None = None
+        self.layout = layout.Layout("", {})
         self.problem = ""
 
+    def choose(self, asked: Any) -> None:
+        layout.choose_places(self._path, asked)
+
+    def spare(self, name: str, camera: layout.Plugged) -> Station:
+        """Shows a camera that has no place, as it is mounted."""
+        place = layout.Place(name, camera.kind, camera.port, camera.serial)
+        opener = partial(_open, place, self._size, self._fps)
+        return Station(name, camera.kind, opener, self._fps)
+
     def stations(self) -> list[Station] | None:
-        """None while the file is as it was, or cannot be read."""
-        try:
-            stat = self._path.stat()
-            now = stat.st_mtime_ns, stat.st_size
-        except OSError:
-            now = (0, 0)
+        """None while the files are as they were, or cannot be read."""
+        make = self.changed()
+        return make and make()
+
+    def changed(self) -> Callable[[], list[Station]] | None:
+        """Opens what they say now, where that is something new."""
+        now = []
+        for path in (self._path, self._path.with_name(layout.LOCAL_FILENAME)):
+            try:
+                stat = path.stat()
+                now.append((stat.st_mtime_ns, stat.st_size))
+            except OSError:
+                now.append((0, 0))
         if now == self._seen:
             return None
         self._seen = now
@@ -410,12 +541,13 @@ class Placed:
         except (OSError, ValueError) as e:
             self.problem = str(e)
             return None
+        self.layout = said
         self.problem = "" if said.places else f"no camera in {self._path.name}"
 
         def opener(place: layout.Place) -> Callable[[], Camera]:
             return lambda: _open(place, self._size, self._fps)
 
-        return [
+        return lambda: [
             Station(p.name, p.kind, opener(p), self._fps, self._ahead, said.compression)
             for p in said.places.values()
         ]

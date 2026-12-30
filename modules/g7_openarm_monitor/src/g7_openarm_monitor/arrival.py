@@ -268,13 +268,13 @@ def cameras(layout: Layout, robot: dict[str, Any], elsewhere: str = "Thor") -> I
     for name in PLACES:
         place = layout.places.get(name)
         if place is None:
-            fix = "if there is one, write its USB port into cameras.yaml"
+            fix = "if there is one, choose it on the console's page"
             yield Found(UNSURE, f"no {name} camera in cameras.yaml", fix)
             continue
         try:
             camera = choose(place, here)
         except CameraError as e:
-            yield Found(BAD, f"{name}: {e}", "its cable, or its port in cameras.yaml")
+            yield Found(BAD, f"{name}: {e}", "its cable, or choose it again on the console's page")
             continue
         told = remark(place, camera)
         level = BAD if camera.slow else UNSURE if told else GOOD

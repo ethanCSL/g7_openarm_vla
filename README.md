@@ -147,7 +147,8 @@ computer, as before.
 4. **Network cards.** Write each computer's wired NIC into
    [`network.yaml`](network.yaml), the same file on both computers.
 5. **Cameras.** Write into [`cameras.yaml`](cameras.yaml) which computer they are plugged
-   into and which USB port each one has. On Thor they are read, packed and stored there by
+   into, and choose on the console's page, by their pictures, which one is where; that is kept in
+   `cameras.local.yaml` there, not in git. On Thor they are read, packed and stored by
    `uv run scripts/task_monitor.py cameras`, which the console's page starts over ssh; see
    [the console's README](modules/g7_openarm_monitor/README.md#相機接在-thor-上).
 6. **Matching config.** The effective robot DDS domain and the `config.toml`
@@ -353,8 +354,8 @@ The engines only run on the GPU and TensorRT version that built them, so build t
 every machine and again after converting a new checkpoint. `inference_backend = "torch"`
 in `[hommi]` runs the PyTorch policy instead and needs no engines.
 
-The real launcher needs the USB port or the serial of every camera in
-[`cameras.yaml`](cameras.yaml). `uv run scripts/task_monitor.py cameras --list` shows what is
+The real launcher takes the cameras that were chosen on the console's page, or else needs the
+USB port or the serial of every camera in [`cameras.yaml`](cameras.yaml). `uv run scripts/task_monitor.py cameras --list` shows what is
 plugged in.
 
 ### ZED 2 head camera

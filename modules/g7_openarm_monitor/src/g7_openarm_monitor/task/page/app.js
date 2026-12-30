@@ -97,6 +97,7 @@ function draw() {
     drawConsole(app.live.snaps.at(-1));
     drawCameras();
   }
+  drawPlaces();
   if (!$("player").hidden) player.show();
 }
 
@@ -278,25 +279,33 @@ const server = {
     const response = await fetch(`video/${encodeURIComponent(name)}/${camera}`).catch(() => null);
     return response?.ok ? URL.createObjectURL(await response.blob()) : null;
   },
+  async show(name, figure) {
+    const response = await fetch(`camera/${name}`).catch(() => null);
+    if (!response?.ok) return;
+    const img = figure.querySelector("img");
+    await showPicture(img, await response.blob());
+    img.hidden = false;
+  },
   // One picture after the other, so a slow connection shows fewer and not later ones.
   async watch(name, figure) {
     const img = figure.querySelector("img");
     for (;;) {
-      const on = app.console?.cameras?.[name]?.state === "ok" && !app.review && !document.hidden;
+      const on = app.console?.cameras?.[name]?.state === "ok" && !app.review && !placing.open && !document.hidden;
       if (on) {
         const response = await fetch(`camera/${name}`).catch(() => null);
-        if (response?.ok) {
-          const url = URL.createObjectURL(await response.blob());
-          const old = img.src;
-          img.src = url;
-          await img.decode().catch(() => {});
-          if (old) URL.revokeObjectURL(old);
-        }
+        if (response?.ok) await showPicture(img, await response.blob());
       }
       await new Promise((done) => setTimeout(done, on ? 80 : 400));
     }
   },
 };
+
+async function showPicture(img, blob) {
+  const old = img.src;
+  img.src = URL.createObjectURL(blob);
+  await img.decode().catch(() => {});
+  if (old) URL.revokeObjectURL(old);
+}
 
 // --------------------------------------------------------------------- setup
 

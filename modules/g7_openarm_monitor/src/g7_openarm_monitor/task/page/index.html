@@ -174,10 +174,10 @@
             </form>
             <p class="note"><span id="motive-note"></span> <button type="button" id="motive-again">重新讀取</button></p>
             <ul id="body-names"></ul>
-            <div id="choice-end">
+            <div class="choice-end">
               <p id="choice-note"></p>
               <div class="buttons">
-                <button type="button" id="body-save"></button>
+                <button type="button" id="body-save" class="save"></button>
                 <button type="button" id="body-cancel">取消</button>
               </div>
             </div>
@@ -219,8 +219,25 @@
       </section>
 
       <section data-panel="cameras" aria-label="相機">
-        <h2 class="bar">相機</h2>
+        <div class="bar">
+          <h2>相機</h2>
+          <button type="button" class="chip" id="choose-cameras" hidden>設定</button>
+        </div>
+        <p id="camera-wrong" hidden></p>
         <div id="pictures" class="fill"></div>
+        <div id="camera-choice" class="fill" hidden>
+          <p class="note" id="camera-note"></p>
+          <ul id="camera-list"></ul>
+          <label>影片壓縮 <select id="compression"></select></label>
+          <div class="choice-end">
+            <p id="places-note"></p>
+            <div class="buttons">
+              <button type="button" id="places-save" class="save">套用並重開相機</button>
+              <button type="button" id="places-cancel">取消</button>
+            </div>
+            <button type="button" id="places-reset" data-sure="頁面上選的會清掉，再按一次" hidden>改回 cameras.yaml 的設定</button>
+          </div>
+        </div>
       </section>
 
       <section data-panel="lists" aria-label="試驗與事件">
@@ -264,6 +281,7 @@
     <script src="core.js"></script>
     <script src="robot.js"></script>
     <script src="bodies.js"></script>
+    <script src="places.js"></script>
     <script src="scene.js"></script>
     <script src="curves.js"></script>
     <script src="console.js"></script>

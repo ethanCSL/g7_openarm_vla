@@ -17,6 +17,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from g7_openarm_config import cameras as layout
+
 from . import cameras
 from .bodies import Bodies
 from .calibrate import Calibrator
@@ -96,6 +98,8 @@ class Console:
                 if self.session.phase != IDLE:
                     raise SessionError("正在收資料，停止後才能換任務")
                 self._choose(check_text("task", asked.get("task")))
+        elif action == "cameras":
+            self._place(str(asked.get("what")), asked.get("choice"))
         elif action == "bodies":
             self._list(str(asked.get("what")), asked)
         elif action == "need":
@@ -147,6 +151,27 @@ class Console:
             if self.calibrator and self.calibrator.busy:
                 raise SessionError("正在校正，完成或停止後才能改剛體")
             self.bodies.act(what, asked)
+
+    def _place(self, what: str, choice: Any) -> None:
+        """Which camera is where. The camera program does it, on the computer that has them."""
+        with self._lock:
+            if self.session.phase != IDLE:
+                raise SessionError("正在收資料，停止後才能設定相機")
+        if what == "look":
+            if not self.programs.running("cameras"):
+                self.programs.start("cameras")
+            self.programs.say("cameras", "look")
+            return
+        if what == "set":
+            try:
+                layout.choice(choice)
+            except ValueError as e:
+                raise SessionError(f"這樣的相機設定不能用：{e}") from e
+        elif what == "reset":
+            choice = None
+        else:
+            raise SessionError(f"沒有 {what!r} 這個動作")
+        self.programs.say("cameras", f"layout {json.dumps(choice)}")
 
     def _program(self, action: str, name: str, options: dict[str, str]) -> None:
         if not isinstance(options, dict):
@@ -242,6 +267,8 @@ class Console:
             "drive": self.driver.state(),
             "trials": trials,
             "cameras": seen["cameras"] if seen else None,
+            "spares": seen.get("spares") if seen else None,
+            "places": seen.get("setup") if seen else None,
             # Where they are on another computer: what is wrong there, and videos on their way.
             "far": {k: seen.get(k) for k in ("problem", "address", "copying")} if seen else None,
             "task": self._task,
@@ -252,7 +279,7 @@ class Console:
         }
 
     def picture(self, name: str) -> bytes | None:
-        if name not in cameras.NAMES:
+        if name not in cameras.NAMES and name not in cameras.SPARES:
             return None
         try:
             return (self._previews / f"{name}.jpg").read_bytes()

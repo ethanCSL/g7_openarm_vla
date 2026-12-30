@@ -132,6 +132,39 @@ function demo(trials) {
     },
     restart: again,
   };
+  // Three cameras, and whose view each one has.
+  const VIEWS = { "4-1": "head", "2-1": "left_wrist", "2-3": "right_wrist" };
+  const shared = { head: ["4-1", 180], left_wrist: ["2-1", 0], right_wrist: ["2-3", 0] };
+  const serialOf = (port) => `3496221${port.replace("-", "")}`;
+  const placed = (at) => Object.fromEntries(Object.entries(at).map(([name, [port, rotate]]) => [name, { name, kind: "realsense", port, serial: serialOf(port), rotate }]));
+  const setting = { places: placed(shared), compression: 27, local: false, plugged: null, error: "" };
+  let camerasSince = -9;
+  const arrange = (places, compression, local) => {
+    Object.assign(setting, { places, compression, local, plugged: null });
+    camerasSince = now;
+  };
+  const places = {
+    look() {
+      if (programs.cameras.state !== "running") programs.cameras = on();
+      const at = (port) => Object.values(setting.places).find((p) => p.port === port)?.name ?? null;
+      setting.plugged = Object.keys(VIEWS).map((port) => ({ kind: "realsense", model: "D435I", port, serial: serialOf(port), usb: "3.2", place: at(port), picture: at(port) ?? `spare ${port}` }));
+    },
+    set({ choice: { cameras: wanted, compression } }) {
+      const portOf = Object.fromEntries(Object.keys(VIEWS).map((port) => [serialOf(port), port]));
+      const used = Object.entries(wanted).filter(([, c]) => c.serial);
+      arrange(placed(Object.fromEntries(used.map(([name, c]) => [name, [portOf[c.serial], c.rotate]]))), compression, true);
+    },
+    reset: () => arrange(placed(shared), 27, false),
+  };
+  const seen = () => {
+    if (programs.cameras.state !== "running") return null;
+    const open = now - camerasSince > 1.5;
+    const one = ({ port, serial }) => ({
+      kind: "realsense", state: open ? "ok" : "opening", error: "", fps: 30, size: [640, 480],
+      recording: session.phase === "recording" ? 1 : null, port, serial, note: "",
+    });
+    return Object.fromEntries(Object.entries(setting.places).map(([name, place]) => [name, one(place)]));
+  };
   const standing = { plug: [380, 190, 640, 1, 0, 0, 0], socket: [420, -150, 640, 1, 0, 0, 0] };
   const present = () => bodies.filter((b) => FIXED[b] || sent.includes(b)).concat(sent.filter((b) => standing[b]));
   const asSent = (snap) => {
@@ -311,6 +344,7 @@ function demo(trials) {
     },
     keep: ({ trial: name, kept: wanted }) => keep(name, wanted),
     bodies: (asked) => choice[asked.what](asked),
+    cameras: (asked) => places[asked.what](asked),
     need({ body, on: wanted }) {
       without[task] = without[task].filter((b) => b !== body).concat(wanted ? [] : [body]);
     },
@@ -378,13 +412,12 @@ function demo(trials) {
   };
 
   const state = () => {
-    const camera = (port, serial) => ({ kind: "realsense", state: "ok", error: "", fps: 30, size: [640, 480], recording: session.phase === "recording" ? 1 : null, port, serial, note: "" });
     session.seconds = now - since;
     session.left = session.phase === "reset" ? (session.paused ? left : Math.max(session.settings.reset_s - (now - since), 0)) : null;
     return structuredClone({
       programs, session, calibration: cal, drive: { ...base, drives: thorDrives() }, bodies: rigid, trials: list, far: null, ignored: without[task],
       task, tasks: Object.keys(without).filter(Boolean),
-      cameras: programs.cameras.state === "running" ? { head: camera("4-1", "D435i-1"), left_wrist: camera("2-1", "D435i-2"), right_wrist: camera("2-3", "D435i-3") } : null,
+      cameras: seen(), places: programs.cameras.state === "running" ? setting : null,
       terminal: {
         robot: ROBOT,
         robot_base: `${ROBOT} --base-only`,
@@ -422,31 +455,48 @@ function demo(trials) {
     },
     output: async (name) => ["（試用版，這是示意的輸出）", ...(outputs[name] ?? [])],
     review: async (name) => kept.get(name),
+    async show(name, figure) {
+      const el = figure.querySelector("canvas");
+      el.hidden = false;
+      const place = setting.places[name] ?? { port: name.slice(6), rotate: 0 };
+      if (VIEWS[place.port]) sketch(el, place.port, place.rotate);
+    },
     drawPictures,
   };
 
   // Not a camera: the 3D scene, as the cameras would see it.
   function drawPictures() {
-    const { out, hands } = solids(S.run, S.run.at(S.t, S.run.feed.t));
-    const on = app.review || app.console.cameras;
     for (const figure of $("pictures").children) {
-      const el = figure.querySelector("canvas");
+      const place = setting.places[figure.dataset.camera];
+      const on = app.review ? shared[figure.dataset.camera] : app.console.cameras?.[figure.dataset.camera]?.state === "ok";
       figure.classList.add("drawn");
-      el.hidden = !on;
+      figure.querySelector("canvas").hidden = !on;
       if (!on) continue;
-      const [g, W, H] = canvas(el);
-      g.fillStyle = color("grid");
-      g.fillRect(0, 0, W, H);
-      const name = figure.dataset.camera;
-      const hand = hands[name.split("_")[0]];
-      if (name === "head") render(g, W, H, out, { eye: [120, 0, 1120], target: [350, -40, 700], zoom: 1.3 });
-      else if (hand)
-        render(g, W, H, out, { eye: pose.at(hand, [0, 75, -150]), target: pose.at(hand, [0, 0, 30]), zoom: 1.0 }, V.mul(hand.y, 1));
+      sketch(figure.querySelector("canvas"), app.review ? shared[figure.dataset.camera][0] : place.port, app.review ? null : place.rotate);
       figure.querySelector("p").textContent = "";
-      g.fillStyle = color("soft");
-      g.textAlign = "left";
-      g.fillText("示意畫面", 8, 17);
     }
+  }
+  // As a camera that is mounted as in ``shared`` sends it, and turned by ``rotate``.
+  function sketch(el, port, rotate) {
+    const view = VIEWS[port];
+    const { out, hands } = solids(S.run, S.run.at(S.t, S.run.feed.t));
+    const [g, W, H] = canvas(el);
+    g.fillStyle = color("grid");
+    g.fillRect(0, 0, W, H);
+    const hand = hands[view.split("_")[0]];
+    const turn = rotate == null ? 0 : rotate - shared[view][1];
+    g.save();
+    g.translate(W / 2, H / 2);
+    g.rotate((turn * Math.PI) / 180);
+    if (turn % 180) g.scale(H / W, H / W);
+    g.translate(-W / 2, -H / 2);
+    if (view === "head") render(g, W, H, out, { eye: [120, 0, 1120], target: [350, -40, 700], zoom: 1.3 });
+    else if (hand)
+      render(g, W, H, out, { eye: pose.at(hand, [0, 75, -150]), target: pose.at(hand, [0, 0, 30]), zoom: 1.0 }, V.mul(hand.y, 1));
+    g.restore();
+    g.fillStyle = color("soft");
+    g.textAlign = "left";
+    g.fillText("示意畫面", 8, 17);
   }
 
   const pick = document.createElement("p");

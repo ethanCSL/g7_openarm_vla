@@ -1129,7 +1129,7 @@ svg text {
 #driver-again {
   margin: 8px 0 0 24px;
 }
-#motive-again {
+:is(#motive-again, #places-reset) {
   padding: 0;
   border: 0;
   background: none;
@@ -1137,7 +1137,7 @@ svg text {
   text-decoration: underline;
 }
 /* in sight however long the list is */
-#choice-end {
+.choice-end {
   position: sticky;
   bottom: 0;
   display: grid;
@@ -1146,13 +1146,13 @@ svg text {
   border-top: 1px solid var(--axis);
   background: var(--surface);
 }
-#choice-note:empty {
+:is(#choice-note, #places-note):empty {
   display: none;
 }
-#body-choice .buttons {
+.choice-end .buttons {
   margin: 0;
 }
-#body-save:not(:disabled) {
+.save:not(:disabled) {
   border-color: var(--ink);
   background: var(--ink);
   color: var(--surface);
@@ -1412,6 +1412,71 @@ svg text {
   margin-right: 5px;
   border-radius: 50%;
   background: var(--critical);
+}
+#camera-wrong:not([hidden]) {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+#camera-choice:not([hidden]) {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  font-size: 14px;
+}
+#camera-choice select {
+  height: 30px;
+  border: 1px solid var(--axis);
+  border-radius: 7px;
+  background: var(--surface);
+  font-size: 13px;
+}
+#camera-list {
+  padding: 0;
+  list-style: none;
+}
+#camera-list li {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--grid);
+}
+#camera-list li:first-child {
+  border-color: transparent;
+}
+#camera-list figure {
+  width: 88px;
+  height: 88px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--page);
+}
+#camera-list :is(img, canvas) {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform: rotate(var(--turn));
+}
+#camera-list small {
+  overflow-wrap: anywhere;
+}
+#camera-list p {
+  color: var(--warning);
+  font-size: 13px;
+}
+#camera-list span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+#places-reset {
+  justify-self: start;
+  font-size: 13px;
 }
 [data-panel="lists"] ol {
   padding: 0;
