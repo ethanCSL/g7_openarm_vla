@@ -159,6 +159,7 @@ def test_pictures_that_came_late_or_not_at_all_are_shown_late(tmp_path):
     pictures = shown(goal)
     assert [number for _, number in pictures] == list(range(150))
     np.testing.assert_allclose([at for at, _ in pictures][1:], times[1:], atol=0.02)
+    assert "," not in retime.setts(retime.lines(times), 0.0, 1 / 30)  # ffmpeg 4.4 stops there
     # That file is no longer at an even rate, as the recorder's are: which picture is which?
     assert not retime.copy(goal, times, times[-1], tmp_path / "again.mp4")
 

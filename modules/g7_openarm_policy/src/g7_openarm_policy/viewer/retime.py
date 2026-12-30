@@ -38,23 +38,29 @@ def copy(source: Path, times: FloatArray, seconds: float, goal: Path) -> bool:
     if np.diff(times).min() <= 0 or len(pieces := lines(times)) > MOST:
         return False
 
-    # In the file, picture N has PTS = begin + N * step. The decoding times, which are earlier, go
-    # along the same lines, so the order stays right. Before picture 0 the first line goes on.
+    options = f"-map 0:v:0 -c copy -bsf:v {setts(pieces, begin, step)}".split()
+    command = [ffmpeg, "-loglevel", "error", "-y", "-copyts", "-i", str(source)]
+    done = subprocess.run([*command, *options, str(goal)])
+    return done.returncode == 0
+
+
+def setts(pieces: list[tuple[int, float, float]], begin: float, step: float) -> str:
+    """ffmpeg's filter that moves the packets of an even file onto ``pieces``, see lines().
+
+    In the file, picture N has PTS = begin + N * step. The decoding times, which are earlier, go
+    along the same lines, so the order stays right. Before picture 0 the first line goes on.
+    No commas: ffmpeg 4.4 (Ubuntu 22.04) takes one for the end of the filter, even in quotes, so
+    abs(x)/x stands in for gte(,). It is never 0/0, a picture's number is whole and x is not.
+    """
     terms: list[str] = []
     last = (0.0, 0.0)
     for first, at_zero, rate in pieces:
         change = f"({at_zero - last[0]:.6f}+({rate - last[1]:.9f})*N)"
-        terms.append(f"gte(N,{first - 0.5})*{change}" if terms else change)
+        past = f"(N-{first - 0.5})"
+        terms.append(f"(1+abs{past}/{past})/2*{change}" if terms else change)
         last = (at_zero, rate)
-    new = f"({'+'.join(terms)})/TB"
-    number = f"((@*TB-{begin:.6f})/{step:.9f})"
-    clocks = [
-        f"{ts}='{new.replace('N', number).replace('@', ts.upper())}'" for ts in ("pts", "dts")
-    ]
-    options = f"-map 0:v:0 -c copy -bsf:v setts={':'.join(clocks)}".split()
-    command = [ffmpeg, "-loglevel", "error", "-y", "-copyts", "-i", str(source)]
-    done = subprocess.run([*command, *options, str(goal)])
-    return done.returncode == 0
+    new = f"({'+'.join(terms)})/TB".replace("N", f"((@*TB-{begin:.6f})/{step:.9f})")
+    return "setts=" + ":".join(f"{ts}='{new.replace('@', ts.upper())}'" for ts in ("pts", "dts"))
 
 
 def _packed(source: Path) -> tuple[str, float, float, int]:
