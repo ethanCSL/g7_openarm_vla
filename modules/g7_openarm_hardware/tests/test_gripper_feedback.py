@@ -14,7 +14,8 @@ def test_holding_measured_openness_preserves_motor_position(side, joint, monkeyp
     monkeypatch.setattr(hw, "HEAD_ENABLED", False)
     closed = getattr(hw.config, side + "_gripper_close")
     span = getattr(hw.config, side + "_gripper_open") - closed
-    motors = [Mock() for _ in range(9)]
+    iface = getattr(hw.config, side + "_arm_can")
+    motors = [Mock() for _ in hw.bus_config[iface]["send_ids"]]
     for motor in motors:
         motor.get_position.return_value = 0.0
         motor.get_velocity.return_value = 0.0

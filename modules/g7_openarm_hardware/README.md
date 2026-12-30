@@ -38,8 +38,22 @@ The robot computer (Thor) runs only the hardware interface
 `rt/lowstate.reserve[1]` carries the hardware status (IMU fresh, applying,
 holding, motor feedback missing), and the interface prints link statistics every
 5 s: command rate, longest gap, how many hardware cycles old the applied
-commands were, dropped commands, missed motor replies, stale IMU cycles and
-cycles without `rt/lowstate` because a CAN bus failed.
+commands were, dropped commands, missed motor replies (`missed:` names the bus
+and the motor), stale IMU cycles, cycles without `rt/lowstate` because a CAN bus
+failed, and how long the interface asked the motors and waited for their replies
+(`poll=` on average, `max_poll=` at most).
+
+## The head motor
+
+Each arm bus has a ninth motor, 0x09, for the head camera (pitch on the left bus,
+yaw on the right). Every cycle waits until all registered motors have replied, at
+most 8 of its 10 ms, before it publishes `rt/lowstate` and sends the commands. A
+head motor that is not there would use up those 8 ms in every cycle, and the
+commands would leave right before the motors are asked again. So 0x09 is left out
+when `general.head_enabled = false` and `[hardware] arm_ignore_missing_ids` has
+0x09; `rt/lowstate` then keeps its offset as the head's angle, as for a motor that
+never answers. To read the angle of a head that is there but not driven, take 0x09
+out of `arm_ignore_missing_ids`.
 
 ## When a CAN bus fails
 

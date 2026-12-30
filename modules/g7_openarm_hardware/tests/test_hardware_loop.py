@@ -288,6 +288,101 @@ def test_one_silent_motor_keeps_the_old_motor_lost_flag(node):
     assert node.watchdog.state is LinkState.ACTIVE
 
 
+def head_q(n):
+    """(pitch, yaw) of the newest rt/lowstate."""
+    state = n.lowstate_pub.written[-1].motor_state
+    return state[low_idx(Joint.HEAD_pitch)].q, state[low_idx(Joint.HEAD_yaw)].q
+
+
+@pytest.mark.parametrize(
+    "head_enabled, ignored, asked",
+    [
+        (False, (0x09,), False),  # the head is off and may be missing: nobody waits for it
+        (False, (), True),  # it is there: its angle is still read
+        (True, (0x09,), True),
+        (True, (), True),
+        (False, (0x03,), True),
+    ],
+)
+def test_the_head_motor_is_left_out_only_when_off_and_allowed_to_miss(head_enabled, ignored, asked):
+    assert hn.head_motor_asked(head_enabled, ignored) is asked
+
+
+def test_an_arm_bus_without_the_head_motor_keeps_the_joints_and_the_gripper():
+    bus = {
+        "motor_types": list("abcdefghi"),
+        "send_ids": list(range(0x01, 0x0A)),
+        "recv_ids": list(range(0x11, 0x1A)),
+        "control_modes": list("ABCDEFGHI"),
+        "offset": [0.1 * i for i in range(9)],
+    }
+    left_out = hn.without_head_motor(bus)
+    assert left_out["send_ids"] == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert left_out == {key: values[:8] for key, values in bus.items()}
+    assert len(bus["send_ids"]) == 9  # the original is not changed
+
+
+@pytest.mark.skipif(hn.HEAD_MOTOR_ASKED, reason="needs config.toml without the head motor")
+def test_without_the_head_motor_every_registered_motor_is_checked(node):
+    for iface in (LEFT, RIGHT):
+        assert hn.bus_config[iface]["send_ids"] == hn._checked_ids(iface) == list(range(1, 9))
+        assert {len(values) for values in hn.bus_config[iface].values()} == {8}
+    run_active(node)
+    # The same head angles as a motor that is registered and never answers: its offset.
+    assert head_q(node) == pytest.approx(
+        (
+            hn.config.left_arm_offset[8] * hn.config.left_arm_direction[8],
+            hn.config.right_arm_offset[8] * hn.config.right_arm_direction[8],
+        )
+    )
+
+
+def test_with_the_head_motor_its_angle_is_read(node, monkeypatch):
+    monkeypatch.setattr(hn, "HEAD_MOTOR_ASKED", True)
+    for iface, angle in ((LEFT, 0.2), (RIGHT, 0.4)):
+        bus = {key: list(values[:8]) for key, values in hn.bus_config[iface].items()}
+        for key, value in (
+            ("motor_types", dc.MotorType.DM4310),
+            ("send_ids", 0x09),
+            ("recv_ids", 0x19),
+            ("control_modes", dc.ControlMode.POS_FORCE),
+            ("offset", 0.0),
+        ):
+            bus[key].append(value)
+        monkeypatch.setitem(hn.bus_config, iface, bus)
+        node.group.devices[iface] = FakeDevice(iface)
+        node.group.devices[iface].motors[8].get_position = lambda angle=angle: angle
+    run_active(node)
+    assert head_q(node) == pytest.approx(
+        (0.2 * hn.config.left_arm_direction[8], 0.4 * hn.config.right_arm_direction[8])
+    )
+
+
+def test_the_report_names_the_motors_that_missed(node, capsys):
+    run_active(node)
+    left, right = node.group.devices[LEFT], node.group.devices[RIGHT]
+    for t, left_missing, right_missing in (
+        (0.01, {0x07}, set()),
+        (0.02, {0x07}, {0x08}),
+        (0.03, set(), set()),
+    ):
+        left.missing, right.missing = left_missing, right_missing
+        node._receive(command(0.05), t)
+        node._cycle(t)
+    capsys.readouterr()
+
+    node._report(node._last_report + 5.0)
+    line = capsys.readouterr().out
+    assert "motor_misses=2 " in line
+    assert f" missed: {LEFT} 0x07 x2, {RIGHT} 0x08 x1;" in line
+    assert " poll=0.0ms max_poll=" in line
+
+    node._report(node._last_report + 5.0)  # the next window starts empty
+    line = capsys.readouterr().out
+    assert "motor_misses=0 " in line
+    assert "missed:" not in line
+
+
 def test_shutdown_holds_the_working_bus_when_one_fails(node, capsys):
     run_active(node)
     node.group.devices[LEFT].error = ENOBUFS

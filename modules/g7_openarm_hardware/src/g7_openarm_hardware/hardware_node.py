@@ -12,8 +12,9 @@ import contextlib
 import signal
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import damiao_can as dc
 from unitree_sdk2py.idl.default import (
@@ -76,6 +77,8 @@ from .imu import MAX_GAP as IMU_MAX_GAP
 from .imu import XsensImu, open_checked_imu
 
 GRIPPER_MOTOR_INDEX = 7  # Eighth motor on each arm bus; the ninth drives the head.
+HEAD_MOTOR_INDEX = 8
+HEAD_MOTOR_ID = 0x09
 REPORT_INTERVAL = 5.0  # s between link statistics lines
 
 bus_config = {
@@ -136,6 +139,28 @@ bus_config = {
 }
 
 
+def head_motor_asked(head_enabled: bool, ignored_ids: Iterable[int]) -> bool:
+    """Whether the head motor on each arm bus is asked for its state.
+
+    recv_all() waits for every registered motor. A head motor that is not there keeps each
+    cycle waiting until the timeout, 8 of its 10 ms, and the commands then leave right before
+    the next cycle asks the motors again. So it is left out when the head is off and
+    hardware.arm_ignore_missing_ids says that it may be missing.
+    """
+    return head_enabled or HEAD_MOTOR_ID not in ignored_ids
+
+
+def without_head_motor(bus: dict[str, list]) -> dict[str, list]:
+    """An arm bus of bus_config with its joints and gripper only."""
+    return {key: values[:HEAD_MOTOR_INDEX] for key, values in bus.items()}
+
+
+HEAD_MOTOR_ASKED = head_motor_asked(HEAD_ENABLED, config.arm_ignore_missing_ids)
+if not HEAD_MOTOR_ASKED:
+    for _iface in (config.left_arm_can, config.right_arm_can):
+        bus_config[_iface] = without_head_motor(bus_config[_iface])
+
+
 def _checked_ids(iface: str) -> list[int]:
     """Motors of a bus whose replies are checked (all but hardware.arm_ignore_missing_ids)."""
     ignored = (
@@ -160,6 +185,16 @@ def _bus_silent(bus: dc.DamiaoCANRecvResult) -> bool:
     """No checked motor of the bus replied."""
     checked = set(_checked_ids(bus.can_interface))
     return bool(checked) and checked <= set(bus.missing)
+
+
+def _missed_motors(result: dc.DamiaoCANGroupRecvResult) -> list[tuple[str, int]]:
+    """(bus, send ID) of every checked motor that did not reply."""
+    return [
+        (iface, send_id)
+        for iface, bus in _bus_results(result).items()
+        for send_id in _checked_ids(iface)
+        if send_id in bus.missing
+    ]
 
 
 def _motors_ok(result: dc.DamiaoCANGroupRecvResult) -> bool:
@@ -193,7 +228,7 @@ def _read_base(device: dc.DamiaoCAN, lowstate: HGLowState_):
 
 def _read_left_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
     dev_list = device.get_motors()
-    assert len(dev_list) == 9
+    assert len(dev_list) == len(bus_config[config.left_arm_can]["send_ids"])
 
     low_list = [
         lowstate.motor_state[low_idx(joint)] for joint in LEFT_ARM_JOINT
@@ -203,6 +238,13 @@ def _read_left_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
         low.q  = dev.get_position() * config.left_arm_direction[i]
         low.dq = dev.get_velocity() * config.left_arm_direction[i]
         low.tau_est = dev.get_torque() * config.left_arm_direction[i]
+
+    if not HEAD_MOTOR_ASKED:
+        # What a head motor that never answers reads: its offset.
+        head_low = lowstate.motor_state[low_idx(Joint.HEAD_pitch)]
+        head_low.q = (
+            config.left_arm_offset[HEAD_MOTOR_INDEX] * config.left_arm_direction[HEAD_MOTOR_INDEX]
+        )
 
     # print('left_gripper_raw:', lowstate.motor_state[low_idx(Joint.L8)].q)
 
@@ -217,7 +259,7 @@ def _read_left_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
 
 def _read_right_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
     dev_list = device.get_motors()
-    assert len(dev_list) == 9
+    assert len(dev_list) == len(bus_config[config.right_arm_can]["send_ids"])
 
     low_list = [
         lowstate.motor_state[low_idx(joint)] for joint in RIGHT_ARM_JOINT
@@ -227,6 +269,13 @@ def _read_right_arm(device: dc.DamiaoCAN, lowstate: HGLowState_):
         low.q  = dev.get_position() * config.right_arm_direction[i]
         low.dq = dev.get_velocity() * config.right_arm_direction[i]
         low.tau_est = dev.get_torque() * config.right_arm_direction[i]
+
+    if not HEAD_MOTOR_ASKED:
+        # What a head motor that never answers reads: its offset.
+        head_low = lowstate.motor_state[low_idx(Joint.HEAD_yaw)]
+        head_low.q = (
+            config.right_arm_offset[HEAD_MOTOR_INDEX] * config.right_arm_direction[HEAD_MOTOR_INDEX]
+        )
 
     open_q  = config.right_gripper_open
     close_q = config.right_gripper_close
@@ -362,6 +411,10 @@ class _LinkWindow:
     max_command_gap: float = 0.0
     max_command_age: int = 0  # hardware cycles between a command's source lowstate and use
     motor_misses: int = 0
+    missed_motors: Counter[tuple[str, int]] = field(default_factory=Counter)  # (bus, send ID)
+    polls: int = 0
+    poll_time: float = 0.0  # s spent asking the motors and waiting for their replies
+    max_poll_time: float = 0.0
     imu_stale_cycles: int = 0
     withheld_cycles: int = 0  # cycles without rt/lowstate because a CAN bus failed
 
@@ -432,8 +485,19 @@ class HardwareNode:
             )
             device.set_callback_mode_all(dc.CallbackMode.STATE)
             print(f"{iface}: expected responses = {device.expected_response_count()}", flush=True)
-        if config.arm_ignore_missing_ids:
-            ids = ", ".join(f"0x{send_id:02X}" for send_id in config.arm_ignore_missing_ids)
+        if not HEAD_MOTOR_ASKED:
+            print(
+                f"hardware: the head motors [0x{HEAD_MOTOR_ID:02X}] are not asked for their state: "
+                "general.head_enabled = false and hardware.arm_ignore_missing_ids has them",
+                flush=True,
+            )
+        ignored = [
+            send_id
+            for send_id in config.arm_ignore_missing_ids
+            if HEAD_MOTOR_ASKED or send_id != HEAD_MOTOR_ID
+        ]
+        if ignored:
+            ids = ", ".join(f"0x{send_id:02X}" for send_id in ignored)
             print(f"hardware: missing feedback from arm motors [{ids}] is ignored", flush=True)
 
         self.group.enable_all()
@@ -481,7 +545,12 @@ class HardwareNode:
         """
         self.tick = (self.tick + 1) & TICK_MASK
 
+        asked_at = time.monotonic()
         result, errors = self._poll_motors()
+        poll_time = time.monotonic() - asked_at
+        self.window.polls += 1
+        self.window.poll_time += poll_time
+        self.window.max_poll_time = max(self.window.max_poll_time, poll_time)
         replies = _bus_results(result) if result is not None else {}
         for iface in self.can_interfaces:
             bus = replies.get(iface)
@@ -498,6 +567,7 @@ class HardwareNode:
             self.window.motor_misses += 1
         if result is not None:
             self._last_recv = result
+            self.window.missed_motors.update(_missed_motors(result))
 
         lowstate = HGLowState_default()
         if BASE_ENABLED:
@@ -654,8 +724,16 @@ class HardwareNode:
             f"invalid={window.invalid_commands} "
             f"motor_misses={window.motor_misses} "
             f"imu_stale={window.imu_stale_cycles} "
-            f"lowstate_withheld={window.withheld_cycles}cycles"
+            f"lowstate_withheld={window.withheld_cycles}cycles "
+            f"poll={1000 * window.poll_time / max(window.polls, 1):.1f}ms "
+            f"max_poll={1000 * window.max_poll_time:.1f}ms"
         )
+        if window.missed_motors:
+            missed = (
+                f"{iface} 0x{send_id:02X} x{count}"
+                for (iface, send_id), count in sorted(window.missed_motors.items())
+            )
+            line += f" missed: {', '.join(missed)};"
         if window.motor_misses and self._last_recv is not None:
             line += f" last_recv: {self._last_recv}"
         print(line, flush=True)
