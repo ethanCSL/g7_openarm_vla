@@ -68,22 +68,27 @@ const command = (text) => {
 
 function stepsToBase() {
   const { terminal, programs: running } = app.console;
-  const start = running.robot.startable
-    ? "在「程式」停止手臂硬體，選「只開底盤」再啟動。手臂會維持原本的姿勢。"
+  const { state, startable } = running.robot;
+  const elsewhere = state !== "running" && app.live.snaps.at(-1).streams.state.level < 2;
+  const start = startable
+    ? `${elsewhere ? "在 Thor 的終端機按 Ctrl+C 停掉 <code>real_robot.py</code>，再到「程式」的手臂硬體" : "在「程式」停止手臂硬體，"}選「只開底盤」並啟動。手臂會維持原本的姿勢。`
     : `在 Thor 停掉 <code>real_robot.py</code>（手臂會維持原本的姿勢），改執行：${command(terminal.robot_base)}`;
-  return `${app.demo ? '<p class="note">試用版：按「複製」就當作 Thor 已經用底盤模式啟動。</p>' : ""}<ol>
+  return `<ol>
     <li>Xsens IMU 的 USB 要接在 Thor 上，沒有它底盤不會啟動。</li>
     <li>${start}</li>
     <li>這裡顯示「可以開始」後，就能用鍵盤控制。</li></ol>`;
 }
 
 function beforeDriving(alone) {
-  const { terminal } = app.console;
+  const { terminal, programs: running } = app.console;
+  const back = running.robot.startable
+    ? '<p class="note">要回去收資料時，在「程式」停止手臂硬體，選「照設定檔」再啟動。</p>'
+    : `<p class="note">要回去收資料時，Thor 改回原本的指令：</p>${command(terminal.robot)}`;
   return `<ul>
     <li>輪子周圍清空，E-stop 拿在手上。第一次先用慢速。</li>
     <li>${alone ? "手臂的馬達不會收到任何命令。" : "手臂會維持現在的姿勢，跟著底盤走。"}</li>
     <li>按住才會動，放開、切到別的視窗或斷線都會停。</li></ul>
-    ${alone ? `<p class="note">要回去收資料時，Thor 改回原本的指令：</p>${command(terminal.robot)}` : ""}`;
+    ${alone ? back : ""}`;
 }
 
 // A direction in words instead of a sign.

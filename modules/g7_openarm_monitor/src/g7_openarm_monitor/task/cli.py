@@ -19,6 +19,7 @@ import argparse
 import os
 import signal
 import sys
+import threading
 import webbrowser
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -29,6 +30,7 @@ from g7_openarm_optitrack.config import OptiTrackConfig, enabled_arms
 from g7_openarm_optitrack.dataset import DEFAULT_CALIBRATION
 
 from . import demo, settings
+from .bodies import Bodies
 from .calibrate import Calibrator
 from .cameras_cli import cmd_cameras
 from .console import Console
@@ -103,12 +105,17 @@ def cmd_live(args: argparse.Namespace) -> None:
         moving = enabled_arms()
         bodies = {role: opti.body(role) for role in ("base", *moving)}
         calibrator = Calibrator(programs, monitor.source, moving, bodies, args.arms)
-        console = Console(cfg, programs, args.out, args.out / STATUS_FILE, calibrator=calibrator)
+        chosen = Bodies(programs, bodies, monitor.source.forget)
+        console = Console(
+            cfg, programs, args.out, args.out / STATUS_FILE, calibrator=calibrator, bodies=chosen
+        )
         monitor.needed = console.needs
         try:
             programs.start("recorder")  # it only listens
         except ProgramError as e:  # one is left from before; the page shows it
             print(f"recorder: {e}")
+        # The robot computer may take a while to answer, or be off.
+        threading.Thread(target=programs.find_robot, daemon=True).start()
     _run(monitor, args, console)
 
 

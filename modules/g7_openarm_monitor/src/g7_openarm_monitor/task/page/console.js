@@ -8,6 +8,7 @@ const KEYS = { next: "→", redo: "←", pause: "P", finish: "Esc", hold: "H" };
 async function act(asked) {
   const problem = await backend.act(asked);
   say(problem);
+  return !problem;
 }
 
 let saying = 0;
@@ -117,8 +118,8 @@ function press(what) {
 
 const ARM_MODES = { HOLD: "停住", HOME: "回初始姿勢", POSE: "移到指定姿勢", WAITING: "等待跟隨", TRACKING: "跟隨中", ACTIVE: "跟隨中" };
 const PROGRAMS = {
-  robot: { name: "手臂硬體", where: "Thor", option: ["mode", { "": "照設定檔", "base-only": "只開底盤" }] },
-  arms: { name: "手臂控制", moves: true, option: ["script", { "real_vr.py": "VR 遙操作", "real.py": "滑鼠拖曳" }] },
+  robot: { name: "手臂硬體", where: "Thor", asks: "馬達會上力", option: ["mode", { "": "照設定檔", "base-only": "只開底盤" }] },
+  arms: { name: "手臂控制", asks: "手臂會動", option: ["script", { "real_vr.py": "VR 遙操作", "real.py": "滑鼠拖曳" }] },
   mocap: { name: "OptiTrack" },
   cameras: { name: "相機" },
   recorder: { name: "錄檔" },
@@ -204,7 +205,7 @@ function buildPrograms() {
   });
 }
 
-// Buttons that make the arms move ask once more, in place.
+// Buttons that make the arms move, or end what somebody else started, ask once more, in place.
 function sure(button) {
   if (!("sure" in button.dataset) || button.classList.contains("asking")) {
     button.classList.remove("asking");
@@ -214,6 +215,7 @@ function sure(button) {
   const words = button.innerHTML;
   button.classList.add("asking");
   button.textContent = button.dataset.sure || "手臂會動，再按一次";
+  if (button.classList.contains("go")) redraw();
   setTimeout(() => {
     button.classList.remove("asking");
     button.put = null;
@@ -238,7 +240,9 @@ function drawPrograms(snap) {
     const one = app.console.programs[name];
     const [text, level] = programNote(name, one, snap);
     el.lamp.dataset.level = level;
-    el.state.textContent = text;
+    // The narrow row has no room for the reason in the button that asks for a second press.
+    const asking = el.go.classList.contains("asking");
+    el.state.textContent = asking ? PROGRAMS[name].asks : text;
     el.state.title = text;
     const on = one.state === "running" || one.state === "stopping";
     if (el.select) {
@@ -248,7 +252,8 @@ function drawPrograms(snap) {
     if (!go.classList.contains("asking")) {
       const manual = name === "robot" && !one.startable;
       go.textContent = one.state === "stopping" ? "停止中" : on ? "停止" : manual ? "怎麼開" : name === "link" ? "檢查" : "啟動";
-      go.toggleAttribute("data-sure", !on && !manual && (name === "arms" || name === "robot"));
+      if (!on && !manual && PROGRAMS[name].asks) go.dataset.sure = "再按一次";
+      else delete go.dataset.sure;
     }
     // Data that arrive although nothing was started here come from another terminal or computer.
     const elsewhere = ["robot", "mocap"].includes(name) && one.state !== "running" && one.state !== "stopping" && level === "good";
@@ -268,13 +273,18 @@ async function showOutput(name) {
   shownOutput = name;
   $("output-name").textContent = `${PROGRAMS[name].name}的輸出`;
   const command = app.console.terminal[name];
+  const byPage = app.console.programs.robot.startable;
   $("terminal").hidden = !command;
   if (command) {
     $("terminal-where").textContent =
       name === "robot"
-        ? "在 Thor 的終端機執行，會要求 sudo 密碼："
+        ? byPage
+          ? "按啟動就會在 Thor 上執行，不必開終端機。也可以自己在 Thor 的終端機執行："
+          : "在 Thor 的終端機執行，會要求 sudo 密碼："
         : name === "cameras" && app.console.far?.address
-          ? "相機接在 Thor，在 Thor 的終端機執行，開著就好："
+          ? byPage
+            ? "相機接在 Thor，按啟動就會在 Thor 上執行。也可以自己在 Thor 的終端機執行："
+            : "相機接在 Thor，在 Thor 的終端機執行，開著就好："
           : "也可以改在控制電腦的終端機執行：";
     $("terminal-command").textContent = command;
   }
@@ -413,6 +423,7 @@ function setupConsole() {
     const field = $("settings").elements[key];
     if (field) field.value = value ?? "";
   }
+  setupChoice();
   setupCalibrate();
   setupDrive();
   $("settings").addEventListener("change", () => store.set("session", sessionSettings()));

@@ -58,7 +58,7 @@ def test_settings_that_would_change_a_command_line_are_refused(tmp_path):
     text = (ROOT / "console.toml").read_text()
     file = tmp_path / "console.toml"
     for old, new in (
-        ('ssh = ""', 'ssh = "-oProxyCommand=x"'),
+        ('ssh = "ubuntu@192.168.0.102"', 'ssh = "-oProxyCommand=x"'),
         ('directory = "~/g7_openarm_vla"', 'directory = "~; rm -r x"'),
         ("fps = 30", "fps = 0"),
         ("fps = 30", "speed = 30"),
@@ -352,6 +352,89 @@ def test_ssh_start_survives_the_connection(tmp_path, asked):
     assert command[0] == "ssh" and "BatchMode=yes" in command and command[-2] == "thor"
     assert "nohup setsid" in command[-1]
     assert subprocess.run(["bash", "-n", "-c", command[-1]], check=False).returncode == 0
+
+
+@pytest.fixture
+def thor(tmp_path, asked, monkeypatch):
+    """A robot computer that is this one: `ssh` runs its last argument here, and what is there
+    of real_robot.py only prints. Returns a maker of consoles."""
+    ssh, there = tmp_path / "ssh", tmp_path / "thor"
+    ssh.write_text(f'#!/bin/bash\n[ -e {tmp_path}/off ] && exit 255\nexec bash -c "${{@: -1}}"\n')
+    ssh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    (there / "scripts").mkdir(parents=True)
+    (there / ".venv/bin").mkdir(parents=True)
+    (there / ".venv/bin/python").symlink_to(sys.executable)
+    (there / "scripts/real_robot.py").write_text(
+        "import os, time\nprint('up', os.environ.get('G7_CONTROL_MODE'), flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    # A real one that runs on this computer has nothing to do with this.
+    monkeypatch.setattr(
+        programs.Programs,
+        "_REMOTE_ANY",
+        rf"^{there}/.*python[^ ]* (-[^ ]+ )*scripts/real_robot\.py",
+    )
+    monkeypatch.setattr(programs, "_elsewhere", lambda own: {})  # Thor is another computer
+    robot = replace(asked.robot, ssh="thor", directory=str(there))
+    made = []
+
+    def console():
+        made.append(programs.Programs(replace(asked, robot=robot), 98, tmp_path / "logs"))
+        return made[-1]
+
+    yield console
+    (tmp_path / "off").unlink(missing_ok=True)
+    pid = there / "logs/console/robot.pid"
+    if pid.exists() and made[0]._remote_alive():
+        os.kill(int(pid.read_text()), 9)
+
+
+def test_the_robots_program_outlives_the_console_and_is_found_again(thor, tmp_path, monkeypatch):
+    first = thor()
+    first.start("robot", {"mode": "base-only"})
+    wait(lambda: "up base-only" in first.output("robot"))
+    pid = (tmp_path / "thor/logs/console/robot.pid").read_text()
+    first.close()  # only the connection to it
+    second = thor()
+    second.find_robot()
+    assert second.running("robot") and second.state()["robot"]["startable"]
+    assert (tmp_path / "thor/logs/console/robot.pid").read_text() == pid
+
+    monkeypatch.setattr(programs, "SEEK_S", 0.1)
+    (tmp_path / "off").touch()  # the cable is out: ssh ends, the program does not
+    second._children["robot"].process.kill()
+    wait(lambda: not second.running("robot"))
+    monkeypatch.setattr(programs.Child, "code", property(lambda c: c.process.poll() and 255))
+    for _ in range(3):
+        time.sleep(0.15)
+        assert second.state()["robot"]["state"] == "failed"
+    (tmp_path / "off").unlink()
+    wait(lambda: second.state()["robot"]["state"] == "running")
+    second.stop("robot")
+    assert second._remote_alive() is False and second.state()["robot"]["state"] == "off"
+    third = thor()
+    third.find_robot()
+    assert third.state()["robot"]["state"] == "off"
+
+
+def test_a_second_program_never_drives_the_same_motors(thor, tmp_path):
+    there = tmp_path / "thor"
+    command = [there / ".venv/bin/python", "scripts/real_robot.py", "--base-only"]
+    other = subprocess.Popen(command, cwd=there, stdout=subprocess.DEVNULL)
+    try:
+        page = thor()
+        page.start("robot")
+        state = wait(lambda: (s := page.state()["robot"])["state"] == "failed" and s)
+        assert "Ctrl+C" in state["line"] and other.poll() is None
+        assert not (there / "logs/console/robot.pid").exists()
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_console_toml_names_the_robot_computer(as_written):
+    assert as_written(ROOT / "console.toml").robot.ssh == "ubuntu@192.168.0.102"
 
 
 def test_a_robot_program_that_does_not_end_is_told(tmp_path, asked, monkeypatch):

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cameras
+from .bodies import Bodies
 from .calibrate import Calibrator
 from .drive import Driver
 from .programs import ProgramError, Programs
@@ -37,10 +38,12 @@ class Console:
         recorder_file: Path,
         previews: Path = cameras.PREVIEWS,
         calibrator: Calibrator | None = None,
+        bodies: Bodies | None = None,
     ) -> None:
         self.key = secrets.token_urlsafe(16)
         self.programs, self._recorder_file = programs, recorder_file
         self.calibrator, self.driver = calibrator, Driver(programs)
+        self.bodies = bodies or Bodies(programs, {})
         self._previews = previews
         self.trials = Trials(recordings / "console", recordings, recordings / "video")
         self._tasks_file = recordings / "console" / "tasks.json"
@@ -93,6 +96,8 @@ class Console:
                 if self.session.phase != IDLE:
                     raise SessionError("正在收資料，停止後才能換任務")
                 self._choose(check_text("task", asked.get("task")))
+        elif action == "bodies":
+            self._list(str(asked.get("what")), asked)
         elif action == "need":
             self._excuse(str(asked.get("body")), not asked.get("on"))
         elif action == "keep":
@@ -134,6 +139,14 @@ class Console:
             if what == "begin" and self.calibrator and self.calibrator.busy:
                 raise SessionError("正在校正，完成或停止後才能控制底盤")
             self.driver.act(what, asked)
+
+    def _list(self, what: str, asked: dict[str, Any]) -> None:
+        with self._lock:
+            if self.session.phase != IDLE:
+                raise SessionError("正在收資料，停止後才能改剛體")
+            if self.calibrator and self.calibrator.busy:
+                raise SessionError("正在校正，完成或停止後才能改剛體")
+            self.bodies.act(what, asked)
 
     def _program(self, action: str, name: str, options: dict[str, str]) -> None:
         if not isinstance(options, dict):
@@ -177,6 +190,8 @@ class Console:
             raise SessionError("正在校正，完成或停止後才能收資料")
         if self.driver.busy:
             raise SessionError("正在控制底盤，結束後才能收資料")
+        if self.bodies.busy:
+            raise SessionError("剛體剛改過，程式正在重啟，請稍候")
         if not self.programs.running("recorder"):
             if read_status(self._recorder_file):
                 raise ProgramError("錄檔程式是在別的終端機開的，請先關掉它，或在那裡錄")
@@ -213,6 +228,7 @@ class Console:
             if self.calibrator:
                 self.calibrator.step(snap)
             self.driver.step(snap)
+            self.bodies.step(self.session.phase == IDLE)
 
     def state(self) -> dict[str, Any]:
         with self._lock:
@@ -231,6 +247,7 @@ class Console:
             "task": self._task,
             "tasks": [task for task in self._ignored if task],
             "ignored": self._ignored.get(self._task, []),
+            "bodies": self.bodies.state(),
             "terminal": self.programs.terminal_commands(),
         }
 

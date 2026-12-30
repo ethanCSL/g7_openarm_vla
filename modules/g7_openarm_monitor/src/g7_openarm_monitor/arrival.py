@@ -17,7 +17,6 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 import shutil
 import socket
 import struct
@@ -42,6 +41,8 @@ from g7_openarm_config.cameras import (
     remark,
 )
 
+from .driver_file import parameter_files, rigid_bodies, value, with_bodies, write
+
 GOOD, UNSURE, BAD = "ok", "?", "NO"
 QUEST_PORT, PAGE_PORT = 5006, 8765
 FREE_GB = 30.0  # three cameras and the streams take about 25 MB a minute
@@ -49,7 +50,6 @@ OLD_DAYS = 1.0  # markers get knocked: a calibration older than this deserves a 
 LIVE_S, DISCOVERY_S = 5.0, 2.0
 LEAST_HZ = {"state": 90.0, "mocap": 60.0, "quest": 30.0}
 LATE_MS = 100.0
-DRIVER = "mocap_optitrack_driver"
 MODELS = Path("~/g7_openarm_isaac")  # where scripts/residual_rl.py looks for the robot
 ROBOT_MODEL = "g7_isaac_import/model/urdf/g7_openarm_isaac.urdf"
 USB = Path("/sys/bus/usb/devices")
@@ -197,54 +197,12 @@ def disk(folder: Path) -> Iterator[Found]:
 # ---------------------------------------------------------------- the controller
 
 
-def rigid_bodies(text: str) -> list[str]:
-    """The names under rigid_bodies: in the driver's parameter file."""
-    _, found, rest = text.partition("rigid_bodies:")
-    names = re.findall(r"^\s+name:\s*[\"']?([^\"'#\n]+?)[\"']?\s*(?:#.*)?$", rest, re.M)
-    return names if found else []
-
-
-def with_bodies(text: str, names: list[str]) -> str:
-    """The parameter file with more rigid bodies at the end of its list."""
-    entry = re.compile(r"^(\s+)(\d+):[^\n]*\n(\s+)name:[^\n]*(?:\n|$)", re.M)
-    start = text.index("rigid_bodies:")
-    entries = list(entry.finditer(text, start))
-    if not entries:
-        raise ValueError("rigid_bodies: has no entry to copy the layout from")
-    last = entries[-1]
-    outer, inner, number = last[1], last[3], max(int(m[2]) for m in entries)
-    more = "".join(
-        f'{outer}{number + i}:\n{inner}name: "{name}"\n' for i, name in enumerate(names, 1)
-    )
-    head = text[: last.end()]
-    return head + ("" if head.endswith("\n") else "\n") + more + text[last.end() :]
-
-
-def parameter_files(mocap: dict[str, Any]) -> tuple[list[Path], list[Path]]:
-    """The driver's yaml files with a rigid_bodies: list: installed ones, sources."""
-    workspaces = {
-        Path(os.path.expanduser(p)).parents[1]
-        for p in mocap["setup"]
-        if Path(p).name.startswith("setup.") and Path(p).parent.name == "install"
-    }
-    installed, sources = [], []
-    for ws in workspaces:
-        share = ws / "install" / DRIVER / "share" / DRIVER
-        installed += [p for p in share.glob("**/*.yaml") if "rigid_bodies:" in p.read_text()]
-        sources += [
-            p
-            for p in (ws / "src").glob(f"**/{DRIVER}/config/*.yaml")
-            if "rigid_bodies:" in p.read_text()
-        ]
-    return installed, sources
-
-
 def driver(mocap: dict[str, Any], need: list[str]) -> Iterator[Found]:
     for file in mocap["setup"]:
         if not Path(os.path.expanduser(file)).exists():
             yield Found(BAD, f"{file} is not there", "correct [mocap] setup in console.toml")
             return
-    installed, _ = parameter_files(mocap)
+    installed, _ = parameter_files(mocap["setup"])
     if not installed:
         yield Found(UNSURE, "no parameter file with rigid_bodies: found, look at it yourself")
         return
@@ -255,21 +213,20 @@ def driver(mocap: dict[str, Any], need: list[str]) -> Iterator[Found]:
             yield Found(
                 BAD,
                 f"the driver will not publish {', '.join(missing)} (it lists {', '.join(listed)})",
-                "uv run scripts/lab_check.py bodies --add",
+                "add them on the console's page, or uv run scripts/lab_check.py bodies --add",
             )
         else:
             yield Found(GOOD, f"the driver publishes {', '.join(listed)}")
-        local = re.search(r"^\s*local_address:\s*[\"']?([\d.]+)", text, re.M)
-        server = re.search(r"^\s*server_address:\s*[\"']?([\d.]+)", text, re.M)
-        if local and local[1] not in addresses() | {"127.0.0.1": "lo"}:
+        local, server = value(text, "local_address"), value(text, "server_address")
+        if local and local not in addresses() | {"127.0.0.1": "lo"}:
             yield Found(
                 BAD,
-                f"local_address {local[1]} in {path.name} is not this computer",
+                f"local_address {local} in {path.name} is not this computer",
                 f"one of {', '.join(addresses()) or 'none'}; then colcon build",
             )
         if server and (
             wrong := unreachable(
-                server[1], "the Motive computer: on, on this network, its firewall off?"
+                server, "the Motive computer: on, on this network, its firewall off?"
             )
         ):
             yield wrong
@@ -277,7 +234,7 @@ def driver(mocap: dict[str, Any], need: list[str]) -> Iterator[Found]:
 
 def bodies(mocap: dict[str, Any], need: list[str], add: bool) -> Iterator[Found]:
     """Writes to the sources and to what is installed, so no build is needed."""
-    installed, sources = parameter_files(mocap)
+    installed, sources = parameter_files(mocap["setup"])
     if not installed + sources:
         yield Found(BAD, "no parameter file with rigid_bodies: found", "[mocap] in console.toml")
     done = set()
@@ -292,8 +249,7 @@ def bodies(mocap: dict[str, Any], need: list[str], add: bool) -> Iterator[Found]
         elif not add:
             yield Found(BAD, f"{path} lacks {', '.join(missing)}", "again with --add")
         else:
-            shutil.copy2(path, path.with_suffix(".yaml.before"))
-            path.resolve().write_text(with_bodies(text, missing))
+            write(path, with_bodies(text, missing))
             yield Found(GOOD, f"{path}: added {', '.join(missing)}; restart the driver")
 
 

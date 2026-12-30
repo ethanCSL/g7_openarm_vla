@@ -146,6 +146,7 @@ class Monitor:
         if groups and not groups & (GROUP_LEFT_ARM | GROUP_RIGHT_ARM):
             rec.state = rec.cmd = None  # nobody reads the arms' motors: zeros are no angles
         recorder, events = self._see_recorder(now)
+        self._lost = {name: count for name, count in self._lost.items() if name in streams}
         for name, health in streams.items():
             was = self._lost.get(name, 0)
             self._lost[name] = was + 1 if health["level"] == LOST else 0

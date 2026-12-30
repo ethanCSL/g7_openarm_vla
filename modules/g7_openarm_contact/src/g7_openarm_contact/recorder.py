@@ -129,12 +129,12 @@ class TrialStreams:
             self._domain = Domain(opti.domain_id, _domain_xml(opti.interface))
         self._participant = DomainParticipant(opti.domain_id)
         qos = Qos(Policy.Reliability.BestEffort, Policy.History.KeepLast(256))
-        self._readers: list[Any] = []
+        self._readers: dict[str, Any] = {}
 
         def read(body: str, name: str) -> None:
             topic = Topic(self._participant, self._topic(name), PoseStamped_)
             listener = Listener(on_data_available=self._pose_handler(body, PoseStamped_))
-            self._readers.append(DataReader(self._participant, topic, qos, listener=listener))
+            self._readers[body] = DataReader(self._participant, topic, qos, listener=listener)
 
         self._read = read
         for body, name in bodies.items():
@@ -148,6 +148,13 @@ class TrialStreams:
             self._streams = seen | {f"mocap_{body}": _Stream()} | robot
         self.bodies[body] = name
         self._read(body, name)
+
+    def remove_body(self, body: str) -> None:
+        """Forgets a rigid body that nobody sends any more. Not while a trial is recorded."""
+        self._readers.pop(body, None)  # unsubscribes
+        with self._lock:
+            self._streams = {k: v for k, v in self._streams.items() if k != f"mocap_{body}"}
+        self.bodies = {k: v for k, v in self.bodies.items() if k != body}
 
     def _topic(self, name: str) -> str:
         return f"rt/{self.opti.topic_prefix.strip('/')}/{name.strip('/')}"
@@ -168,7 +175,8 @@ class TrialStreams:
     # ------------------------------------------------------------- messages
 
     def _keep(self, name: str, arrival: float, row: tuple) -> None:
-        stream = self._streams[name]
+        if (stream := self._streams.get(name)) is None:
+            return  # of a body that was removed a moment ago
         stream.recent.append(arrival)
         with self._lock:
             if self._recording:

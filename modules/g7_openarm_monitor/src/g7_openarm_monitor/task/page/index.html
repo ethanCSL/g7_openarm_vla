@@ -140,24 +140,48 @@
       </section>
 
       <section data-panel="mocap" aria-label="剛體表">
-        <h2 class="bar">Mocap 剛體</h2>
+        <div class="bar">
+          <h2>Mocap 剛體</h2>
+          <button type="button" class="chip" id="choose-bodies" hidden>新增或移除</button>
+        </div>
         <div class="fill">
-          <table id="body-table">
-            <thead>
-              <tr>
-                <th></th>
-                <th scope="col">名稱</th>
-                <th scope="col">頻率</th>
-                <th scope="col" title="最近 7 秒裡 Motive 有追蹤到的比例">追蹤</th>
-                <th scope="col"><x-math name="x"></x-math></th>
-                <th scope="col"><x-math name="y"></x-math></th>
-                <th scope="col"><x-math name="z"></x-math></th>
-                <th scope="col" class="need" title="打勾的剛體看不到時會警告，也不會開始錄">必要</th>
-              </tr>
-            </thead>
-            <tbody id="bodies"></tbody>
-          </table>
-          <p class="note">位置以底座為原點，單位 mm。OptiTrack 驅動送出的剛體都會自動出現，也都會錄下來。</p>
+          <div id="driver-note" hidden>
+            <div id="driver-words"></div>
+            <button type="button" id="driver-again" data-sure="驅動會重啟，再按一次確定" hidden></button>
+          </div>
+          <div id="body-view">
+            <table id="body-table">
+              <thead>
+                <tr>
+                  <th></th>
+                  <th scope="col">名稱</th>
+                  <th scope="col">頻率</th>
+                  <th scope="col" title="最近 7 秒裡 Motive 有追蹤到的比例">追蹤</th>
+                  <th scope="col"><x-math name="x"></x-math></th>
+                  <th scope="col"><x-math name="y"></x-math></th>
+                  <th scope="col"><x-math name="z"></x-math></th>
+                  <th scope="col" class="need" title="打勾的剛體看不到時會警告，也不會開始錄">必要</th>
+                </tr>
+              </thead>
+              <tbody id="bodies"></tbody>
+            </table>
+            <p class="note">位置以底座為原點，單位 mm。OptiTrack 驅動送出的剛體都會自動出現，也都會錄下來。</p>
+          </div>
+          <div id="body-choice" hidden>
+            <form id="body-add">
+              <input id="body-name" maxlength="64" aria-label="剛體名稱" placeholder="勾選下面的，或輸入 Motive 裡的名稱" autocomplete="off" autocapitalize="off" spellcheck="false" />
+              <button type="submit">加入</button>
+            </form>
+            <p class="note"><span id="motive-note"></span> <button type="button" id="motive-again">重新讀取</button></p>
+            <ul id="body-names"></ul>
+            <div id="choice-end">
+              <p id="choice-note"></p>
+              <div class="buttons">
+                <button type="button" id="body-save"></button>
+                <button type="button" id="body-cancel">取消</button>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -239,6 +263,7 @@
     </dialog>
     <script src="core.js"></script>
     <script src="robot.js"></script>
+    <script src="bodies.js"></script>
     <script src="scene.js"></script>
     <script src="curves.js"></script>
     <script src="console.js"></script>

@@ -8,14 +8,17 @@ function demo(trials) {
   const began = Date.now() / 1000;
   const on = (options = {}) => ({ state: "running", since: began, code: null, options, line: "" });
   const programs = {
-    robot: { state: "off", startable: false },
+    robot: { ...on({ mode: "" }), startable: true },
     arms: { ...on({ script: "real_vr.py" }), status: { mode: "TRACKING", source: "vr", ready: "ready" } },
     mocap: on(),
     cameras: on(),
     recorder: on(),
     link: { state: "off" },
   };
+  const thorDrives = () =>
+    programs.robot.state !== "running" ? null : programs.robot.options.mode ? ["base"] : ["left arm", "right arm"];
   const outputs = {
+    robot: ["robot computer: hardware interface for [left arm, right arm]", "rt/lowcmd 100 Hz"],
     arms: ["hardware found: driving [left arm, right arm]", "Selected vr. ready", "wbc start"],
     mocap: ["[mocap_optitrack_driver_node]: Configured!", "[mocap_optitrack_driver_node]: Activated!"],
     recorder: ["Enter: start or stop   q: quit"],
@@ -49,8 +52,8 @@ function demo(trials) {
   let task = "插孔";
   const ignored = { has: (b) => without[task].includes(b) };
   const bodies = bodiesOf(trials[0].snaps[0]);
-  const lost = () => (programs.mocap.state === "running" ? [] : bodies);
-  const missing = () => lost().filter((b) => !ignored.has(b));
+  const lost = () => (programs.mocap.state === "running" ? [] : present());
+  const missing = () => [...(thorDrives() ? [] : ["state", "cmd"]), ...lost().filter((b) => !ignored.has(b))];
   const start = () => {
     session.message = null;
     throwAway = false;
@@ -78,7 +81,7 @@ function demo(trials) {
       for (const s of snaps) most = Math.max(most, (run = s.streams[body].level === 2 ? run + 1 : 0));
       return num(most * PERIOD, 1);
     };
-    const problems = bodies
+    const problems = present()
       .filter((b) => !ignored.has(b) && share(b) < 0.97)
       .map((b) => `${b}: tracked ${Math.round(share(b) * 100)}%, longest dropout ${longest(b)} s`);
     list.push({
@@ -98,6 +101,49 @@ function demo(trials) {
       session.message = { code: "done", count: session.done };
       to("idle");
     } else reset();
+  };
+
+  // The driver's list, and three things more in Motive than were recorded.
+  const FIXED = { base: "base_link", left: "openarm_left", right: "openarm_right" };
+  const recorded = bodies.filter((b) => !FIXED[b]);
+  const inMotive = [...Object.values(FIXED), ...recorded, "plug", "socket", "my-box"];
+  const rigid = {
+    listed: [...Object.values(FIXED), ...recorded], fixed: Object.values(FIXED), motive: null, why: "", looking: false,
+    refused: { "my-box": "-" }, unknown: [], behind: false, busy: false, problem: "",
+  };
+  let sent = [...recorded];
+  const again = () => {
+    Object.assign(rigid, { busy: true, behind: false });
+    programs.mocap = { ...programs.mocap, state: "stopping" };
+    setTimeout(() => {
+      programs.mocap = on();
+      sent = rigid.listed.filter((b) => inMotive.includes(b) && !rigid.fixed.includes(b));
+      Object.assign(rigid, { busy: false, unknown: rigid.listed.filter((b) => !inMotive.includes(b)) });
+    }, 1800);
+  };
+  const choice = {
+    look() {
+      rigid.looking = true;
+      setTimeout(() => Object.assign(rigid, { looking: false, motive: inMotive }), 700);
+    },
+    set({ names: wanted }) {
+      rigid.listed = wanted;
+      if (programs.mocap.state === "running") again();
+    },
+    restart: again,
+  };
+  const standing = { plug: [380, 190, 640, 1, 0, 0, 0], socket: [420, -150, 640, 1, 0, 0, 0] };
+  const present = () => bodies.filter((b) => FIXED[b] || sent.includes(b)).concat(sent.filter((b) => standing[b]));
+  const asSent = (snap) => {
+    const { base } = snap.streams;
+    const only = (all, more) =>
+      Object.fromEntries([
+        ...Object.entries(all).filter(([b]) => !recorded.includes(b) || sent.includes(b)),
+        ...sent.filter((b) => standing[b]).map((b) => [b, more(b)]),
+      ]);
+    snap.streams = only(snap.streams, () => ({ ...base }));
+    snap.feed.pose = only(snap.feed.pose, (b) => snap.feed.t.map(() => standing[b]));
+    snap.alerts = snap.alerts.filter((a) => a.code !== "stream" || a.what in snap.streams);
   };
 
   // Much faster than the arms are. The zeros are off the first time, as after new motors.
@@ -174,9 +220,9 @@ function demo(trials) {
     },
   };
 
-  // The base, with the ramp of the real one. Thor drives the arms until the command is copied.
+  // The base, with the ramp of the real one.
   const base = {
-    phase: "idle", message: null, drives: ["left arm", "right arm"], page: "", loading: false, keys: "",
+    phase: "idle", message: null, page: "", loading: false, keys: "",
     speed: "slow", speeds: { slow: [0.05, 0.2], fast: [0.1, 0.4] }, velocity: null, moved: null,
   };
   let baseSince = 0;
@@ -264,6 +310,7 @@ function demo(trials) {
       }
     },
     keep: ({ trial: name, kept: wanted }) => keep(name, wanted),
+    bodies: (asked) => choice[asked.what](asked),
     need({ body, on: wanted }) {
       without[task] = without[task].filter((b) => b !== body).concat(wanted ? [] : [body]);
     },
@@ -272,14 +319,16 @@ function demo(trials) {
       task = name;
     },
     start({ program, options }) {
-      programs[program] = on(options);
+      programs[program] = { ...programs[program], ...on(options) };
+      if (program === "robot" && options.mode) programs.arms = { state: "off", code: 0 };
       if (program === "arms") programs.arms.status = { mode: "HOLD", source: options.script === "real.py" ? "mujoco" : "vr", ready: "ready" };
       if (program === "link") setTimeout(() => (programs.link = { state: "off", code: 0 }), 4000);
     },
     stop({ program }) {
       if (program === "arms" && driverBusy()) return driveBase.end();
       programs[program] = { ...programs[program], state: "stopping" };
-      setTimeout(() => (programs[program] = { state: "off", code: 0 }), 900);
+      const { startable } = programs[program];
+      setTimeout(() => (programs[program] = { state: "off", code: 0, startable }), 900);
     },
     arms({ command }) {
       if (["moving", "still"].includes(cal.phase)) return calibrate.pause();
@@ -309,18 +358,21 @@ function demo(trials) {
       off: feed.off,
     };
     if (!still) snap.events = shown.events.map((e) => ({ ...e, t: now + e.t - shown.t }));
-    snap.drives = base.drives;
-    if (base.drives.length === 1) {
+    snap.drives = thorDrives();
+    if (snap.drives?.length !== 2) {
       snap.arms = null; // as monitor.py: nobody reads their motors
       for (const k of ["q", "lag", "tau", "grip"]) snap.feed[k] = snap.feed[k].map((row) => row.map(() => null));
       snap.feed.off = { left: null, right: null };
     }
+    if (!snap.drives) snap.streams = { ...snap.streams, state: { level: 2, hz: 0, why: "silent" }, cmd: { level: 2, hz: 0, why: "silent" } };
+    asSent(snap);
     if (lost().length) {
       snap.streams = { ...snap.streams, ...Object.fromEntries(lost().map((b) => [b, { level: 2, hz: 0, why: "silent" }])) };
       snap.feed.pose = Object.fromEntries(Object.entries(snap.feed.pose).map(([b, rows]) => [b, rows.map(() => null)]));
       snap.feed.off = { left: null, right: null };
       snap.alerts = missing().map((what) => ({ level: "warning", code: "stream", what, why: "silent" }));
-    } else if (!running) snap.alerts = snap.alerts.filter((a) => a.level === "info");
+    } else if (!snap.drives) snap.alerts = ["state", "cmd"].map((what) => ({ level: "critical", code: "stream", what, why: "silent" }));
+    else if (!running) snap.alerts = snap.alerts.filter((a) => a.level === "info");
     else snap.alerts = snap.alerts.filter((a) => a.code !== "stream" || !ignored.has(a.what));
     return snap;
   };
@@ -330,7 +382,7 @@ function demo(trials) {
     session.seconds = now - since;
     session.left = session.phase === "reset" ? (session.paused ? left : Math.max(session.settings.reset_s - (now - since), 0)) : null;
     return structuredClone({
-      programs, session, calibration: cal, drive: base, trials: list, far: null, ignored: without[task],
+      programs, session, calibration: cal, drive: { ...base, drives: thorDrives() }, bodies: rigid, trials: list, far: null, ignored: without[task],
       task, tasks: Object.keys(without).filter(Boolean),
       cameras: programs.cameras.state === "running" ? { head: camera("4-1", "D435i-1"), left_wrist: camera("2-1", "D435i-2"), right_wrist: camera("2-3", "D435i-3") } : null,
       terminal: {
@@ -367,12 +419,6 @@ function demo(trials) {
       Object.assign(base, { keys, speed });
       baseHeard = now;
       return { beat: now };
-    },
-    copied(text) {
-      if (!text.startsWith(ROBOT) || driverBusy()) return;
-      const alone = text !== ROBOT;
-      base.drives = alone ? ["base"] : ["left arm", "right arm"];
-      programs.arms = alone ? { state: "off", code: 0 } : { ...on({ script: "real_vr.py" }), status: { mode: "HOLD", source: "vr", ready: "ready" } };
     },
     output: async (name) => ["（試用版，這是示意的輸出）", ...(outputs[name] ?? [])],
     review: async (name) => kept.get(name),

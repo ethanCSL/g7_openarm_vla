@@ -148,7 +148,7 @@ computer, as before.
    [`network.yaml`](network.yaml), the same file on both computers.
 5. **Cameras.** Write into [`cameras.yaml`](cameras.yaml) which computer they are plugged
    into and which USB port each one has. On Thor they are read, packed and stored there by
-   `uv run scripts/task_monitor.py cameras`; see
+   `uv run scripts/task_monitor.py cameras`, which the console's page starts over ssh; see
    [the console's README](modules/g7_openarm_monitor/README.md#相機接在-thor-上).
 6. **Matching config.** The effective robot DDS domain and the `config.toml`
    values for `general.control_mode` and `general.head_enabled` must match on both computers; the
@@ -168,7 +168,8 @@ computer, as before.
 
 Each computer finds its network card in [`network.yaml`](#robot-dds-configuration).
 
-1. **Thor first.** It asks for sudo to set up the CAN interfaces.
+1. **Thor first.** The console's page can start it over ssh (`[robot] ssh` in `console.toml`),
+   or type it there. It asks for sudo to set up the CAN interfaces.
 
    ```bash
    uv run scripts/real_robot.py
@@ -310,11 +311,13 @@ Quest and cameras and the real programs, without any hardware; see
 ### Operator console
 
 `scripts/task_monitor.py console` is a browser page for collecting data of any task: it
-starts and stops the OptiTrack driver, the cameras, the recorder and the arms' controller
-instead of one terminal each, calibrates the OptiTrack markers when they moved, drives the
-base alone while keys are held, records trials with LeRobot's keys, and shows the cameras, every rigid body that the OptiTrack driver publishes, and the arms. Its panels can be moved
-and resized. It is not a safety device. `live` only watches. Without a robot, open the page
-that `uv run scripts/task_monitor.py demo --out demo.html` writes; see
+starts and stops the OptiTrack driver, the cameras, the recorder, the arms' controller and, over
+ssh, Thor's programs instead of one terminal each, chooses which rigid bodies the driver sends,
+calibrates the OptiTrack markers when they moved, drives the base alone while keys are held,
+records trials with LeRobot's keys, and shows the cameras, every rigid body that the driver
+publishes, and the arms. Its panels can be moved and resized. It is not a safety device. `live`
+only watches. Without a robot, open the page that
+`uv run scripts/task_monitor.py demo --out demo.html` writes; see
 [`modules/g7_openarm_monitor/README.md`](modules/g7_openarm_monitor/README.md).
 
 ### Learned policy (GR00T)

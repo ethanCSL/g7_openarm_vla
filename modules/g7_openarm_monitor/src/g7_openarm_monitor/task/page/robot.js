@@ -115,6 +115,10 @@ function drawBodies(snap) {
   const bodies = bodiesOf(snap);
   const at = S.run.at(S.t, feed.t);
   const box = $("bodies");
+  if (!bodies.includes(app.body)) {
+    app.body = "left"; // the one that was picked is not sent any more
+    aim();
+  }
   // The rows stay while the bodies do, so that a click is never lost.
   const now = JSON.stringify([bodies, Boolean(app.console)]);
   if (now !== shape) {

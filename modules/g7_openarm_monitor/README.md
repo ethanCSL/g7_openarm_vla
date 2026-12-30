@@ -7,10 +7,11 @@
 
 操作台把收資料要開的程式、錄製按鍵、三台相機、OptiTrack 剛體和手臂訊號放在同一頁，錄製流程照 LeRobot。
 它不綁定任何任務，插孔、接頭、鎖螺帽或其他任務都用同一頁：任務名稱自己填，
-OptiTrack 驅動送出的剛體會自動出現，操作台不必改設定。
+要追蹤哪些剛體在頁面上選，不必改設定檔。
 任務做得如何（例如接頭有沒有插到底）不在這裡判斷，留給各任務離線處理。
 
-> 目前只用合成資料、假機器人與假影像驗證過，還沒有接過真的手臂、OptiTrack 與相機。
+> 大部分功能先用合成資料、假機器人與假影像驗證過，2026-12-30 才開始接真的手臂、OptiTrack 與一台 D435i。
+> 還沒有在實機上確認的部分列在[最後一節](#還沒做的事)。
 
 > [!CAUTION]
 > 頁面可以啟動會讓手臂動的程式。**頁面和它的「停住」按鍵都不是安全裝置**，瀏覽器或網路會中斷，
@@ -34,11 +35,11 @@ uv run scripts/task_monitor.py demo knocked --open        # 用真正的伺服�
 | 程式 | 在哪裡 | 以前 | 用操作台 |
 |---|---|---|---|
 | Motive | Motive 電腦 | 手動開 | 手動開 |
-| `real_robot.py` 手臂硬體 | Thor | 一個終端機 | 一個終端機。填好 `[robot] ssh` 後改由頁面開 |
+| `real_robot.py` 手臂硬體 | Thor | 一個終端機 | 頁面，要按兩次 |
 | OptiTrack 驅動 | 控制電腦 | 一個終端機，先 `source` 兩個檔案 | 頁面 |
 | `real_vr.py` 或 `real.py` 手臂控制 | 控制電腦 | 一個終端機 | 頁面 |
 | 錄檔 | 控制電腦 | 一個終端機 | 自動開 |
-| 三台相機 | 控制電腦 | 沒有 | 頁面 |
+| 三台相機 | Thor | 沒有 | 頁面 |
 | `task_monitor.py` | 控制電腦 | 一個終端機 | **唯一要開的終端機** |
 
 ## 到場先檢查
@@ -49,7 +50,7 @@ uv run scripts/task_monitor.py demo knocked --open        # 用真正的伺服�
 ```bash
 uv run scripts/lab_check.py thor            # 在 Thor 上，什麼都還沒開
 uv run scripts/lab_check.py                 # 在控制電腦上，什麼都還沒開
-uv run scripts/lab_check.py bodies --add    # 驅動沒有列出需要的剛體時
+uv run scripts/lab_check.py bodies --add    # 驅動沒有列出需要的剛體時，也可以在操作台的頁面上加
 uv run scripts/lab_check.py live            # Thor、OptiTrack 驅動、Quest 都開了以後
 ```
 
@@ -97,13 +98,8 @@ uv run scripts/lab_check.py live            # Thor、OptiTrack 驅動、Quest �
 「底盤」頁籤只控制底盤，**手臂不會跟著動**。`config.toml` 不用改，維持 `arm-only` 就好。
 
 1. Xsens IMU 的 USB 接在 Thor 上，沒有它底盤不會啟動。`lab_check.py thor` 的 `driving the base` 會說有沒有看到。
-2. 在 Thor 停掉 `real_robot.py`，改用底盤模式啟動。頁籤上有可以複製的指令：
-
-   ```bash
-   uv run scripts/real_robot.py --base-only
-   ```
-
-   填好 `[robot] ssh` 時，改在「程式」的手臂硬體選「只開底盤」。
+2. 在「程式」停止手臂硬體，選「只開底盤」再啟動。`real_robot.py` 開在 Thor 的終端機時，先到那裡按 `Ctrl+C`；
+   要自己在 Thor 上開的話，指令是 `uv run scripts/real_robot.py --base-only`。
    這時手臂的馬達收不到任何命令，**會維持停掉之前的最後一個姿勢**。先讓手臂停在不會撞到東西的姿勢。
    馬達如果本來就沒有上電，手臂是垂著的。
 3. 清空輪子周圍，急停開關拿在手上，按「開始控制底盤」兩次，等大約十幾秒。
@@ -129,7 +125,7 @@ uv run scripts/lab_check.py live            # Thor、OptiTrack 驅動、Quest �
 頁面突然消失時約 0.6 秒。超過 10 秒沒有頁面在控制，底盤會停住，要按「繼續」。
 同時只有一個頁面能控制，其他開著的頁面只能看，但是每一頁的「停住」都有效。
 
-控制底盤時不能收資料，也不能校正。用完按「結束」，再到 Thor 改回原本的指令。
+控制底盤時不能收資料，也不能校正。用完按「結束」，再把手臂硬體停止，選「照設定檔」啟動。
 Thor 用 `wbc` 啟動時這個頁籤也能用，差別是手臂由控制器維持姿勢，跟著底盤走。
 
 沒有頁面時，在控制電腦執行
@@ -140,26 +136,8 @@ Thor 用 `wbc` 啟動時這個頁籤也能用，差別是手臂由控制器維�
 
 第一次使用前，先檢查 [`console.toml`](../../console.toml) 的 OptiTrack 驅動路徑，
 以及 [`cameras.yaml`](../../cameras.yaml) 裡每台相機的 USB 孔（見下面的「相機」）。底座與兩個夾爪在 Motive 的名稱
-設在 `config.toml` 的 `[optitrack]`，其他剛體在操作台不用設定。
+設在 `config.toml` 的 `[optitrack]`，其他剛體在頁面上選（見下面的「新增或移除剛體」）。
 兩台電腦接機器人網路的網路卡寫在 [`network.yaml`](../../network.yaml)，指令前面不必再打 `G7_DDS_INTERFACE`。
-
-**每個物件的剛體都要先寫進 OptiTrack 驅動的設定**，驅動只送出列在裡面的剛體。
-在控制電腦的 `mocap_optitrack_driver/config/mocap_optitrack_driver_params.yaml` 加上名稱
-（和 Motive 的 Assets 完全相同），再 `colcon build` 並重新啟動驅動：
-
-```yaml
-rigid_bodies:
-  1:
-    name: "openarm_left"
-  2:
-    name: "openarm_right"
-  3:
-    name: "base_link"
-  4:
-    name: "bolt"   # 這次任務的物件，一個一項
-  5:
-    name: "nut"
-```
 
 ```bash
 uv run scripts/task_monitor.py console --open
@@ -170,7 +148,7 @@ uv run scripts/task_monitor.py console --open
    點程式名稱會顯示它的輸出，以及改在終端機執行時的指令。
 2. 填好任務、次數、每次最長秒數、重設場景秒數與備註。用過的任務會出現在建議清單。任務會和每一筆
    一起存，之後可以當成 VLA 資料集的語言指令。
-3. 在剛體表確認這次要用的剛體都是綠燈。用不到的取消「必要」，它看不到時就不會警告，也不會擋住錄製。
+3. 在剛體表確認這次要用的剛體都是綠燈，少的按「新增或移除」加進來。用不到的取消「必要」，它看不到時就不會警告，也不會擋住錄製。
    每個任務各自記住自己的勾選，換任務時自動切換，新任務先沿用上一個任務的。
    不論有沒有勾，每個剛體都會錄下來。然後按「開始收資料」。
 4. **每一筆開始前**，兩手先帶著零件分開 15 cm 以上，按「回初始姿勢」，等手臂狀態從 `POSE` 變成 `HOLD`，
@@ -248,13 +226,13 @@ Thor 上的那一個可以留著，沒有操作台連著時它不會佔用相機
 
 #### 相機接在 Thor 上
 
-`cameras.yaml` 的 `address` 填 Thor 的 IP。在 Thor 開一個終端機，開著就好：
+`cameras.yaml` 的 `address` 填 Thor 的 IP。在頁面啟動相機時，操作台會自己到 Thor 上開相機程式；
+在頁面停止之後，相機馬上放開，Thor 上的程式 30 秒內沒有操作台連上就自己結束。
+`console.toml` 的 `[robot] ssh` 留空時，要自己在 Thor 開一個終端機執行，開著就好：
 
 ```bash
 uv run scripts/task_monitor.py cameras
 ```
-
-再到頁面啟動相機。填好 `console.toml` 的 `[robot] ssh` 時，頁面會自己到 Thor 上啟動它，不必開終端機。
 
 - **影片在 Thor 上壓縮並存檔**，用顯示卡（GStreamer 的 `nvh264enc`），錄製時不經過網線。
   那時網線上只有小預覽圖，實測一台 $2.3\ \mathrm{Mbit/s}$，三台約 $7\ \mathrm{Mbit/s}$。原始畫面一台就要
@@ -271,9 +249,29 @@ uv run scripts/task_monitor.py cameras
 
 ### 從頁面啟動 Thor 上的程式
 
-`console.toml` 的 `[robot] ssh` 填上 Thor 的帳號與位址後，頁面就能啟動和停止 `real_robot.py`。
-前提是從控制電腦 `ssh` 過去不用密碼，而且它在 Thor 上執行 `sudo` 也不用密碼。Thor 上的相機程式也會用它啟動。
-ssh 斷線或操作台關掉時，`real_robot.py` 會繼續執行並維持手臂姿勢。
+頁面透過 ssh 啟動和停止 Thor 上的 `real_robot.py` 與相機程式，帳號與位址是 `console.toml` 的 `[robot] ssh`。
+前提是從控制電腦 `ssh` 過去不用密碼，而且它在 Thor 上執行 `sudo` 也不用密碼，`lab_check.py` 會檢查。
+留空就改回自己到 Thor 上啟動。
+
+- 啟動手臂硬體時馬達會上力，所以要按兩次。
+- ssh 斷線或操作台關掉時，`real_robot.py` 會繼續執行並維持手臂姿勢。操作台重開或網路恢復後會自己接回去，
+  一樣可以看輸出和停止。
+- Thor 的終端機已經開著 `real_robot.py` 時，頁面不會再開第二個，要先到那個終端機按 `Ctrl+C`。
+- 輸出留在 Thor 的 `logs/console/robot.log` 與 `cameras.log`。
+
+### 新增或移除剛體
+
+驅動只送出列在它設定檔裡的剛體。在「Mocap 剛體」按「新增或移除」，頁面會讀出 Motive 現在有的剛體，
+勾選要用的，或直接輸入名稱，再按「套用並重啟驅動」。底座與兩個夾爪固定要有。驅動重啟的幾秒沒有 mocap，
+手臂和相機不受影響。收資料和校正時不能改。
+
+- 名稱要和 Motive 的 Assets 完全相同，大小寫也要。只能用英文字母、數字和底線，不能用數字開頭：
+  名稱會變成 ROS 2 的 topic，不合的話驅動會整個停擺，所以頁面不收，請先在 Motive 改名。
+- 剛在 Motive 建好的剛體，按「重新讀取」就會出現。
+- 讀不到 Motive 的名單時一樣可以輸入名稱。Motive 裡沒有的，驅動啟動後頁面會說是哪一個。
+- 驅動開在別的終端機時，設定會先存好，再由你決定：按兩次讓頁面結束那邊的並重開，或自己到那裡按 `Ctrl+C`。
+- 名單寫在 `mocap_optitrack_driver_params.yaml` 的 `rigid_bodies:`，原始碼和安裝好的那份都會改，不必 `colcon build`。
+  改之前的版本留在旁邊的 `.yaml.before`。
 
 ### 誰可以操作
 
@@ -288,7 +286,8 @@ uv run scripts/task_monitor.py console --host 0.0.0.0   # 用控制電腦的 IP 
 頁面沒有加密，第二種請只在實驗室網路使用。
 
 按 `Ctrl+C` 結束操作台時，它啟動的程式會依序關掉：錄到一半的試驗先存檔，手臂控制先停住再結束。
-在別的終端機開的程式會顯示「在別的終端機」，操作台不會動它們。
+在別的終端機開的程式會顯示「在別的終端機」，操作台不會動它們。唯一的例外是 OptiTrack 驅動，
+改過剛體後可以按兩次由頁面接手，它不會讓機器人動。
 
 ## 只看不操作
 
@@ -302,6 +301,7 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 
 - 網域、底座與夾爪的剛體名稱沿用 `config.toml` 的 `[optitrack]`。其他剛體是從 OptiTrack 網域上
   `rt/<topic_prefix>/` 底下有哪些 topic 找到的，用 Motive 裡的名稱顯示。
+- 驅動停止送出、又不在清單裡的剛體會從畫面上消失，錄檔程式也會重開，之後的試驗不再等它。
 - 夾爪標記校正讀 `logs/optitrack/calibration.json`。沒有它就不能比對 mocap 與關節角，畫面會說明。
 - 監控和錄檔是不同的程式，錄檔狀態經由 `logs/recordings/recorder.json` 傳遞。
 
@@ -363,6 +363,7 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 |---|---|
 | `core.js` | 用語、示警與事件的文字、一次試驗的資料 |
 | `robot.js`、`scene.js`、`curves.js` | 四個數字、剛體表與關節、立體圖、曲線 |
+| `bodies.js` | 新增或移除剛體 |
 | `console.js` | 收資料、程式、相機、試驗清單 |
 | `calibrate.js` | 校正 |
 | `drive.js` | 底盤 |
@@ -376,8 +377,10 @@ uv run scripts/task_monitor.py export logs/recordings/*.npz --out today.html
 
 ## 還沒做的事
 
-- 接上真的手臂、OptiTrack、D435i 與 ZED 2 各確認一次，包括從頁面啟動 Thor 上的程式。
-- 校正只用假手臂和假標記走過，第一次在實機上做時請站在急停開關旁邊。
+- 三台相機同時接上，以及 ZED 2，都還沒有試過。
+- 從頁面啟動 Thor 上的程式只用假的 Thor 試過。
+- 新增或移除剛體只用假的 Motive 和假驅動試過，還沒有讀過真的 Motive 的名單。
+- 校正在實機上走過，結果還要用新的錄檔確認。
 - 底盤只用假輪子和假 IMU 走過。第一次先把輪子架空，確認六個方向都對，再放到地上用慢速試。
 - 用第一批實機錄檔重新確認示警門檻，尤其是 `off_mm`：之前量到的雙手誤差約 $2\ \mathrm{cm}$ ，離預設值不遠。
 

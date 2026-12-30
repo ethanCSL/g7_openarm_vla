@@ -115,7 +115,7 @@ function solids(run, index) {
     }
   }
 
-  for (const body of Object.keys(feed.pose)) {
+  for (const body of bodiesOf(S.snap)) {
     const one = seen(body);
     if (!one) continue;
     places[body] = one.T.p;

@@ -84,7 +84,6 @@ function copyButtons(box) {
     if (!button) return;
     const text = button.previousElementSibling.textContent;
     await navigator.clipboard?.writeText(text).catch(() => {});
-    backend.copied?.(text);
     button.textContent = "已複製";
     setTimeout(() => (button.textContent = "複製"), 1500);
   });

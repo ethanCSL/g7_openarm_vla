@@ -818,6 +818,12 @@ svg text {
 .name small {
   margin-left: 6px;
 }
+#program-list li:has(.go.asking) small {
+  display: none;
+}
+#program-list li:has(.go.asking) .state {
+  color: var(--warning);
+}
 #program-list .state {
   grid-column: 2 / -1;
   grid-row: 2;
@@ -1048,6 +1054,109 @@ svg text {
 }
 #body-table + .note {
   padding-top: 6px;
+}
+#driver-note {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 14px;
+}
+#driver-note p {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 8px;
+}
+#driver-note svg {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+}
+#body-choice {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+#body-names {
+  padding: 0;
+  list-style: none;
+}
+#body-names li + li {
+  border-top: 1px solid var(--grid);
+}
+#body-names label {
+  display: grid;
+  grid-template-columns: 17px 1fr;
+  gap: 9px;
+  padding: 5px 2px;
+  cursor: pointer;
+}
+#body-names .stuck {
+  cursor: default;
+}
+#body-names span {
+  overflow-wrap: anywhere;
+}
+#body-names small {
+  margin-left: 10px;
+}
+#body-names input {
+  width: 17px;
+  height: 17px;
+  margin: 2px 0 0;
+  accent-color: var(--ink);
+}
+#body-add {
+  display: flex;
+  gap: 6px;
+}
+#body-add input {
+  flex: 1;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--axis);
+  border-radius: 7px;
+  background: var(--surface);
+}
+:is(#body-add button, #driver-again) {
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  background: none;
+  font-size: 14px;
+}
+#driver-again {
+  margin: 8px 0 0 24px;
+}
+#motive-again {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  text-decoration: underline;
+}
+/* in sight however long the list is */
+#choice-end {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--axis);
+  background: var(--surface);
+}
+#choice-note:empty {
+  display: none;
+}
+#body-choice .buttons {
+  margin: 0;
+}
+#body-save:not(:disabled) {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--surface);
+  font-weight: 650;
 }
 
 /* ---- arms */

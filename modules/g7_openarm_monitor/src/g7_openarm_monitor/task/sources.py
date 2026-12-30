@@ -13,6 +13,7 @@ import re
 import threading
 import time
 from collections import deque
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -60,6 +61,13 @@ class Streams(TrialStreams):
     def objects(self) -> list[str]:
         return [body for body in self.bodies if body not in ROLES]
 
+    def forget(self, topics: Collection[str]) -> None:
+        """Without these rigid bodies, named as their topics are. One that is sent again by a
+        driver that starts later is found again."""
+        for body in self.objects():
+            if self.bodies[body] in topics:
+                self.remove_body(body)
+
 
 class _RollingStreams(Streams):
     """Keeps the last seconds instead of a whole trial."""
@@ -78,6 +86,11 @@ class _RollingStreams(Streams):
     def _on_state(self, msg: Any) -> None:
         self._groups = time.time(), int(msg.reserve[GROUPS_SLOT])
         super()._on_state(msg)
+
+    def remove_body(self, body: str) -> None:
+        super().remove_body(body)
+        with self._rolling_lock:
+            self._rolling.pop(f"mocap_{body}", None)
 
     def groups(self) -> int | None:
         """The joints that the hardware says it drives, None when it is silent."""
@@ -106,6 +119,9 @@ class LiveSource:
     def objects(self) -> list[str]:
         self._streams.look()
         return self._streams.objects()
+
+    def forget(self, topics: Collection[str]) -> None:
+        self._streams.forget(topics)
 
     def groups(self) -> int | None:
         return self._streams.groups()

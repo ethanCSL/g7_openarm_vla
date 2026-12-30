@@ -10,7 +10,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from g7_openarm_monitor.task import cli
+from g7_openarm_monitor.task import cli, settings
 from g7_openarm_monitor.task.programs import Programs
 from g7_openarm_optitrack.config import OptiTrackConfig
 
@@ -21,6 +21,15 @@ cfg = replace(
     cfg, domain_id=opti, interface="lo", dds=replace(cfg.dds, domain_id=robot, interface="lo")
 )
 OptiTrackConfig.load = classmethod(lambda cls: cfg)
+load = settings.load
+
+
+def without_ssh(*args):
+    loaded = load(*args)
+    return replace(loaded, robot=replace(loaded.robot, ssh=""))
+
+
+settings.load = without_ssh  # console.toml names the real robot computer
 command = Programs.command
 HERE = Path(__file__).parent
 

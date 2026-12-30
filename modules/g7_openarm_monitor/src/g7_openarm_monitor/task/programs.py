@@ -2,7 +2,8 @@
 
 The page names a program and picks from its options; every command line is made here, so a
 browser cannot run anything else. Programs that run in a terminal already are found and
-shown, and left alone: whoever started them stops them.
+shown, and left alone: whoever started them stops them. The OptiTrack driver is the one
+exception, when the person at the page asks for it: it moves nothing.
 
 None of these is a safety device. The emergency stop of the robot is its own hardware.
 """
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from g7_openarm_config.config import CONTROL_MODE_ENV
+from g7_openarm_monitor.driver_file import DRIVER
 
 from .settings import ConsoleSettings, RobotSettings
 
@@ -36,6 +38,9 @@ CAMERAS_NICE = 10
 ANSWER_S = 4.0  # an answer of the arms' controller that takes longer got lost
 ASK_S, HURRY_S = 1.0, 0.3  # how often it is asked, and while somebody waits for the arms
 BASE_MODE = "base-only"
+SSH_FAILED = 255  # ssh's own exit code: no connection, or one that broke
+SEEK_S = 10.0  # how often the robot computer is tried again then
+LET_GO_S = 12.0  # the OptiTrack driver of another terminal ends within this
 OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
     # mode: instead of general.control_mode of config.toml, which "" keeps.
     "arms": {
@@ -98,8 +103,11 @@ def start_cameras_there(robot: RobotSettings) -> str:
     Returns why it could not be started."""
     script = (
         f"cd {robot.directory} && mkdir -p logs/console || exit 1\n"
-        "(nohup setsid .venv/bin/python -u scripts/task_monitor.py cameras --serve --once "
-        "> logs/console/cameras.log 2>&1 < /dev/null &)"
+        "nohup setsid .venv/bin/python -u scripts/task_monitor.py cameras --serve --once "
+        "> logs/console/cameras.log 2>&1 < /dev/null &\n"
+        "sleep 3\n"
+        "kill -0 $! 2>/dev/null && exit 0\n"  # it runs; else its last words
+        "tail -n 1 logs/console/cameras.log\nexit 1"
     )
     try:
         done = subprocess.run(over_ssh(robot, script), capture_output=True, text=True, timeout=15)
@@ -207,9 +215,10 @@ class Child:
             self.process.stdin.close()
 
 
-def _elsewhere(own: set[int]) -> dict[str, str]:
-    """Programs of these kinds that somebody else started here: what each one is."""
-    found: dict[str, str] = {}
+def _elsewhere(own: set[int]) -> dict[str, dict[int, str]]:
+    """Programs of these kinds that somebody else started here: their processes, and what
+    each one is."""
+    found: dict[str, dict[int, str]] = {}
     for entry in Path("/proc").glob("[0-9]*"):
         try:
             words = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")[:-1]
@@ -223,18 +232,42 @@ def _elsewhere(own: set[int]) -> dict[str, str]:
             names = names[:1]
         rest = set(words)
         if script := next((n for n in names if n in ARM_SCRIPTS), None):
-            found["arms"] = script
+            kind, what = "arms", script
         elif "real_robot.py" in names:
-            found["robot"] = "real_robot.py"
+            kind, what = "robot", "real_robot.py"
         elif "task_monitor.py" in names and "record" in rest:
-            found["recorder"] = "task_monitor.py record"
+            kind, what = "recorder", "task_monitor.py record"
         elif "task_monitor.py" in names and "cameras" in rest and "--serve" not in rest:
-            found["cameras"] = "task_monitor.py cameras"
-        elif names[0].startswith("mocap_optitrack") or (
-            "launch" in rest and "mocap_optitrack_driver" in rest
-        ):
-            found["mocap"] = "mocap_optitrack_driver"
+            kind, what = "cameras", "task_monitor.py cameras"
+        elif names[0].startswith("mocap_optitrack") or _launches_mocap(words):
+            kind, what = "mocap", DRIVER
+        else:
+            continue
+        found.setdefault(kind, {})[int(entry.name)] = what
     return found
+
+
+def _launches_mocap(words: list[str]) -> bool:
+    by_ros = bool(words) and Path(words[0]).name.startswith(("python", "ros2"))
+    return by_ros and {"launch", DRIVER} <= set(words)
+
+
+def _words(pid: int) -> list[str]:
+    try:
+        return (Path("/proc") / str(pid) / "cmdline").read_bytes().decode().split("\0")[:-1]
+    except (OSError, ValueError):
+        return []
+
+
+def _began(pid: int) -> float:
+    """When a process started, as time.time() tells it."""
+    try:
+        stat = (Path("/proc") / str(pid) / "stat").read_text()
+        up = float(Path("/proc/uptime").read_text().split()[0])
+    except OSError:
+        return time.time()  # it has just ended
+    ticks = int(stat.rpartition(")")[2].split()[19])
+    return time.time() - up + ticks / os.sysconf("SC_CLK_TCK")
 
 
 class Programs:
@@ -248,8 +281,10 @@ class Programs:
         self._arm_status_of = 0.0  # when the question was put that arm_status answers
         self.hurry = False
         self._arm_asked = self._arm_question = 0.0
-        self._outside: dict[str, str] = {}
+        self._outside: dict[str, dict[int, str]] = {}
         self._scanned = 0.0
+        self._robot_missed, self._robot_sought = False, 0.0
+        self._robot_over: Child | None = None
 
     # -------------------------------------------------------------- commands
 
@@ -288,19 +323,30 @@ class Programs:
 
     _REMOTE_LOG, _REMOTE_PID = "logs/console/robot.log", "logs/console/robot.pid"
 
+    # As somebody starts it in a terminal there, whatever Python and folder.
+    _REMOTE_ANY = r"^[^ ]*python[^ ]* (-[^ ]+ )*([^ ]*/)?scripts/real_robot\.py"
+
     def _remote_start(self, mode: str) -> str:
-        """Started so that it outlives the ssh connection, whose loss must not stop it."""
+        """Started so that it outlives the ssh connection, whose loss must not stop it. Never a
+        second one: both would command the same motors."""
         robot, pid, log = self.settings.robot, self._REMOTE_PID, self._REMOTE_LOG
         return (
             f"cd {robot.directory} && mkdir -p logs/console || exit 1\n"
             f"if ! {self._remote_runs()}; then\n"
+            f"  if pgrep -f '{self._REMOTE_ANY}' > /dev/null; then\n"
+            "    echo 'real_robot.py 已經在 Thor 的終端機執行，請先在那裡按 Ctrl+C'\n"
+            "    exit 1\n"
+            "  fi\n"
             # In a shell that ends at once: tail would never collect it, and wait for it for ever.
             f"  ({_mode(mode)}nohup setsid .venv/bin/python -u "
             f"scripts/real_robot.py > {log} 2>&1 < /dev/null &\n"
             f"  echo $! > {pid})\n"
             "fi\n"
-            f"exec tail -n 200 --pid=$(cat {pid}) -f {log}"
+            f"{self._remote_follow()}"
         )
+
+    def _remote_follow(self) -> str:
+        return f"exec tail -n 200 --pid=$(cat {self._REMOTE_PID}) -f {self._REMOTE_LOG}"
 
     def _remote_runs(self) -> str:
         pid = f"$(cat {self._REMOTE_PID} 2>/dev/null)"
@@ -312,13 +358,42 @@ class Programs:
         command = over_ssh(self.settings.robot, script)
         subprocess.run(command, capture_output=True, timeout=15, check=False)
 
-    def _remote_alive(self) -> bool:
+    def _remote_alive(self) -> bool | None:
+        """None when the robot computer does not answer."""
         script = f"cd {self.settings.robot.directory} && {self._remote_runs()}"
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             command = over_ssh(self.settings.robot, script)
             done = subprocess.run(command, capture_output=True, timeout=15, check=False)
-            return done.returncode == 0
-        return False
+            return None if done.returncode == SSH_FAILED else done.returncode == 0
+        return None
+
+    def find_robot(self) -> None:
+        """The robot computer's program outlives this one, and a connection that broke. If the
+        page has started it before, it can be watched and stopped here again."""
+        if not self.settings.robot.ssh:
+            return
+        alive = self._remote_alive()
+        self._robot_missed = alive is None
+        if not alive:
+            if alive is False:
+                self._robot_over = self._children.get("robot")
+            return
+        script = f"cd {self.settings.robot.directory} && {self._remote_runs()} || exit 1\n"
+        with self._lock:
+            if not self.running("robot"):
+                command = over_ssh(self.settings.robot, script + self._remote_follow())
+                self._launch("robot", command, self.options("robot"))
+
+    def _find_robot_again(self) -> None:
+        """After the connection broke, or while the robot computer does not answer."""
+        child = self._children.get("robot")
+        broke = child is not None and child.code == SSH_FAILED and not child.stopping
+        if broke and child is self._robot_over:
+            broke = False  # its program has ended meanwhile
+        now = time.monotonic()
+        if (broke or self._robot_missed) and now - self._robot_sought > SEEK_S:
+            self._robot_sought = now
+            threading.Thread(target=self.find_robot, daemon=True).start()
 
     def _env(self, name: str, options: dict[str, str]) -> dict[str, str] | None:
         if name == "arms" and options.get("mode"):
@@ -340,19 +415,20 @@ class Programs:
                 raise ProgramError("已經在執行了")
             self._look(force=True)
             if name in self._outside:
-                raise ProgramError(f"{self._outside[name]} 已經在別的終端機執行")
-            log = self._logs / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
-            on_line = self._arm_line if name == "arms" else None
-            if name == "arms":
-                self.arm_status, self._arm_asked = None, float("inf")
-            try:
-                nice = CAMERAS_NICE if name == "cameras" else 0
-                self._children[name] = Child(
-                    command, log, self._env(name, options or {}), on_line, nice
-                )
-            except OSError as e:
-                raise ProgramError(f"無法啟動 {command[0]}：{e.strerror}") from e
-            self._options[name] = options or {}
+                raise ProgramError(f"{self._outside_is(name)} 已經在別的終端機執行")
+            self._launch(name, command, options or {})
+
+    def _launch(self, name: str, command: list[str], options: dict[str, str]) -> None:
+        log = self._logs / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
+        on_line = self._arm_line if name == "arms" else None
+        if name == "arms":
+            self.arm_status, self._arm_asked = None, float("inf")
+        nice = CAMERAS_NICE if name == "cameras" else 0
+        try:
+            self._children[name] = Child(command, log, self._env(name, options), on_line, nice)
+        except OSError as e:
+            raise ProgramError(f"無法啟動 {command[0]}：{e.strerror}") from e
+        self._options[name] = options
 
     def stop(self, name: str) -> None:
         """Returns once it is gone, which takes the arms' console up to half a minute."""
@@ -379,6 +455,27 @@ class Programs:
         # What ended is the connection. The program is on the other computer.
         if name == "robot" and self._remote_alive():
             raise ProgramError("真機電腦上的 real_robot.py 還沒結束，請到那台電腦的終端機停掉它")
+
+    def take_over_mocap(self) -> None:
+        """Ends the OptiTrack driver of another terminal as Ctrl+C there does, and starts it
+        here. Returns once that is done."""
+        with self._lock:
+            self._look(force=True)
+            there = [*self._outside.get("mocap", {})]
+        launchers = [pid for pid in there if _launches_mocap(_words(pid))]
+        for pid in launchers or there:  # a launcher ends what it launched
+            with contextlib.suppress(ProcessLookupError):
+                try:
+                    os.kill(pid, signal.SIGINT)
+                except PermissionError as e:
+                    raise ProgramError("驅動是別的使用者開的，請到那個終端機按 Ctrl+C") from e
+        until = time.monotonic() + LET_GO_S
+        while there and time.monotonic() < until:
+            time.sleep(0.2)
+            there = [pid for pid in there if DRIVER in " ".join(_words(pid))]
+        if there:
+            raise ProgramError("別的終端機的驅動沒有結束，請到那個終端機按 Ctrl+C")
+        self.start("mocap")
 
     def close(self) -> None:
         """The console ends: stop what it started, the robot computer's program excepted."""
@@ -446,16 +543,36 @@ class Programs:
             own = {child.process.pid for child in self._children.values()}
             self._outside, self._scanned = _elsewhere(own), time.monotonic()
 
+    def _outside_is(self, name: str) -> str:
+        return next(iter(self._outside[name].values()))
+
+    def outside(self, name: str) -> bool:
+        """Whether it runs, started in another terminal."""
+        with self._lock:
+            self._look()
+            return name in self._outside and not self.running(name)
+
+    def since(self, name: str) -> float | None:
+        """When the one that runs now was started, here or elsewhere."""
+        with self._lock:
+            if self.running(name):
+                return self._children[name].since
+            self._look()
+            if processes := self._outside.get(name):
+                return min(_began(pid) for pid in processes)
+        return None
+
     def state(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             self._look()
             self._ask_arms()
+            self._find_robot_again()
             out: dict[str, dict[str, Any]] = {}
             for name in NAMES:
                 child = self._children.get(name)
                 one: dict[str, Any] = {"state": "off"}
                 if name in self._outside and not self.running(name):
-                    one = {"state": "outside", "what": self._outside[name]}
+                    one = {"state": "outside", "what": self._outside_is(name)}
                 elif child is not None:
                     code = child.code
                     if code is None:

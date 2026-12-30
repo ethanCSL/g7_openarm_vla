@@ -88,6 +88,7 @@ function draw() {
   drawAlerts();
   drawFigures(snap);
   drawBodies(snap);
+  drawChoice();
   if (tabs.shown === "curves-tab") drawCurves();
   else drawArms(snap);
   drawScene();
