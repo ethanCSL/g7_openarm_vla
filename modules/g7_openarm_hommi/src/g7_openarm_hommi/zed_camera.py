@@ -26,7 +26,9 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
-from .camera import CameraFrame, CameraInput, PinholeIntrinsics
+from g7_openarm_config.cameras import ZED2_USB_ID
+
+from .camera import CameraFrame, CameraInput, PinholeIntrinsics, turned
 from .color import ColorCalibration, ColorCorrector
 from .gpu_turns import GpuTurns
 from .trt import TrtEngine
@@ -35,7 +37,6 @@ from .trt import TrtEngine
 CAPTURE_SIZE = (1280, 720)  # per eye
 # Stereolabs factory calibration of the head camera, from https://calib.stereolabs.com/.
 ZED_CALIBRATION = Path(__file__).resolve().parent / "calibration" / "zed2.conf"
-ZED2_USB_ID = ("2b03", "f780")
 # Official Fast-FoundationStereo 20-30-48 single ONNX (valid_iters 8, max_disp 192).
 STEREO_SIZE = (960, 576)
 FFS_ONNX = (
@@ -391,8 +392,10 @@ class ZedStereoCamera(CameraInput):
         cuda_device: str = "cuda:0",
         gpu_turns: GpuTurns | None = None,
         color_calibration: ColorCalibration | None = None,
+        rotate: int = 0,
     ) -> None:
         self.name = name
+        self._rotate = rotate
         ctx = mp.get_context("spawn")
         self._buffer = ctx.RawArray(ctypes.c_uint8, _FRAME_BYTES)
         self._seq, self._stamp, self._color, self._depth = _frame_views(self._buffer)
@@ -452,7 +455,7 @@ class ZedStereoCamera(CameraInput):
         with self._lock:
             seq = int(self._seq[0])
             if seq != self._frame_seq:
-                self._frame = CameraFrame(
+                frame = CameraFrame(
                     timestamp=float(self._stamp[0]),
                     color=self._color.copy(),
                     color_intrinsics=self._intrinsics,
@@ -460,6 +463,7 @@ class ZedStereoCamera(CameraInput):
                     depth_intrinsics=self._intrinsics,
                     depth_to_color=np.eye(4),
                 )
+                self._frame = turned(frame, self._rotate)
                 self._frame_seq = seq
             assert self._frame is not None
             return self._frame

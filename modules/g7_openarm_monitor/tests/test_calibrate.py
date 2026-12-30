@@ -377,7 +377,6 @@ def page(room, tmp_path):
         room,
         tmp_path / "recordings",
         tmp_path / "recorder.json",
-        "realsense",
         tmp_path / "show",
         calibrator=room.calibrator,
     )

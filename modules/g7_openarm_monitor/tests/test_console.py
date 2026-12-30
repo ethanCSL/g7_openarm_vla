@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 from g7_openarm_contact import config, recording
-from g7_openarm_monitor.task import cameras, console, demo, feed, programs, server, settings
+from g7_openarm_monitor.task import cameras, console, demo, feed, programs, server, settings, video
 from g7_openarm_monitor.task.monitor import Monitor
 from g7_openarm_monitor.task.recorder import Recorder, Status, read_status, slug
 from g7_openarm_monitor.task.session import Session, SessionError, Trials
@@ -329,7 +329,7 @@ def started(tmp_path, asked, monkeypatch):
 def test_the_page_picks_from_a_list_and_cannot_write_a_command(tmp_path, asked):
     all_ = programs.Programs(asked, 98, tmp_path)
     assert all_.command("arms", {})[1:] == ["scripts/real_vr.py", "--remote-hardware"]
-    assert all_.command("cameras", {"head": "zed2"})[-1] == "zed2"
+    assert all_.command("cameras", {})[1:] == ["scripts/task_monitor.py", "cameras", "--console"]
     for name, options in (
         ("rm", {}),
         ("arms", {"script": "../x.py"}),
@@ -460,20 +460,44 @@ def test_every_camera_is_filmed_and_a_missing_one_does_not_stop_the_others(tmp_p
         assert status["last"]["missing"] == {"right_wrist": "No device connected"}
         import cv2
 
-        for name, video in videos.items():
-            assert not video["error"] and not video["dropped"] and 20 <= video["frames"] <= 40
-            assert video["gap"] < 0.5
+        for name, told in videos.items():
+            assert not told["error"] and not told["dropped"] and 20 <= told["frames"] <= 40
+            assert told["gap"] < 0.5
             rows = (tmp_path / "video" / "trial-1" / f"{name}.csv").read_text().splitlines()[1:]
             film = cv2.VideoCapture(str(tmp_path / "video" / "trial-1" / f"{name}.mp4"))
-            assert len(rows) == video["frames"] == film.get(cv2.CAP_PROP_FRAME_COUNT)
-            assert float(rows[0].split(",")[1]) == pytest.approx(video["start"], abs=1e-5)
+            assert len(rows) == told["frames"] == film.get(cv2.CAP_PROP_FRAME_COUNT)
+            assert float(rows[0].split(",")[1]) == pytest.approx(told["start"], abs=1e-5)
     finally:
         all_.close()
     assert cameras.read_status(tmp_path / "show") is None
 
 
+def test_a_camera_that_hangs_upside_down_is_turned():
+    image = np.zeros((2, 3, 3), np.uint8)
+    image[0, 0] = 255
+    assert cameras.upright(image, 180)[1, 2].all() and cameras.upright(image, 0)[0, 0].all()
+    assert cameras.upright(image, 0) is not image
+    assert cameras.upright(image, 90).shape == (3, 2, 3) and cameras.upright(image, 90)[0, 1].all()
+    assert cameras.upright(image, 270)[2, 0].all()
+
+
+@pytest.mark.skipif(video.packer() == "mp4v", reason="mp4v has no such setting")
+def test_cameras_yaml_says_how_small_a_video_becomes(tmp_path):
+    dice, sizes = np.random.default_rng(0), []
+    pictures = [dice.integers(0, 255, (240, 320, 3), np.uint8) for _ in range(10)]
+    for compression in (20, 40):
+        film = video.Video(tmp_path / f"{compression}.mp4", (320, 240), 30, compression=compression)
+        for picture in pictures:
+            film.add(picture, time.time(), None)
+        assert film.finish()["error"] == ""
+        sizes.append(film.path.stat().st_size)
+    assert sizes[1] < 0.7 * sizes[0]
+
+
 class Loose:
     """Its cable is out for a moment after a few pictures."""
+
+    where = {}  # noqa: RUF012
 
     def __init__(self, out_until):
         self.fake, self.left, self.out_until = cameras.Fake("head", (320, 240), 30), 5, out_until
@@ -547,7 +571,6 @@ def served(tmp_path, asked, made):
         programs.Programs(asked, 98, tmp_path / "logs"),
         tmp_path / "recordings",
         tmp_path / "recorder.json",
-        "realsense",
         tmp_path / "show",
     )
     monitor = Monitor(ReplaySource(made[0]))
@@ -631,7 +654,7 @@ def test_a_body_that_is_not_needed_stays_so(served, asked, tmp_path):
     assert not page.needs("object_1") and page.needs("object_2")
     assert page.state()["ignored"] == ["object_1"]
     assert page.session._need() == ["base", "left", "right", "object_2"]
-    again = console.Console(asked, page.programs, tmp_path / "recordings", tmp_path / "r", "zed2")
+    again = console.Console(asked, page.programs, tmp_path / "recordings", tmp_path / "r")
     assert not again.needs("object_1")  # the next day too
     page.act({"action": "need", "body": "object_1", "on": True})
     assert page.needs("object_1")
@@ -651,7 +674,7 @@ def test_each_task_has_its_own_list_of_bodies(served, asked, tmp_path):
     page.act({"action": "task", "task": "扣齒"})  # a new one begins as the last one was
     assert page.state()["ignored"] == ["object_2"]
     assert page.state()["tasks"] == ["插孔", "接頭", "扣齒"]
-    again = console.Console(asked, page.programs, tmp_path / "recordings", tmp_path / "r", "zed2")
+    again = console.Console(asked, page.programs, tmp_path / "recordings", tmp_path / "r")
     assert again.state()["task"] == "扣齒" and not again.needs("object_2")
     for wrong in (None, 3, "x" * 501):
         with pytest.raises(SessionError):

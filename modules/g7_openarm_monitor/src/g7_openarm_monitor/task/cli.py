@@ -28,8 +28,9 @@ from g7_openarm_optitrack.calibration import Calibration
 from g7_openarm_optitrack.config import OptiTrackConfig, enabled_arms
 from g7_openarm_optitrack.dataset import DEFAULT_CALIBRATION
 
-from . import cameras, demo, settings
+from . import demo, settings
 from .calibrate import Calibrator
+from .cameras_cli import cmd_cameras
 from .console import Console
 from .export import reports, write_page
 from .monitor import Monitor
@@ -99,13 +100,10 @@ def cmd_live(args: argparse.Namespace) -> None:
     console = None
     if args.command == "console":
         programs = Programs(cfg, opti.domain_id, Path("logs") / "console")
-        head = cameras.hommi_section().get("head_camera", "realsense")
         moving = enabled_arms()
         bodies = {role: opti.body(role) for role in ("base", *moving)}
         calibrator = Calibrator(programs, monitor.source, moving, bodies, args.arms)
-        console = Console(
-            cfg, programs, args.out, args.out / STATUS_FILE, head, calibrator=calibrator
-        )
+        console = Console(cfg, programs, args.out, args.out / STATUS_FILE, calibrator=calibrator)
         monitor.needed = console.needs
         try:
             programs.start("recorder")  # it only listens
@@ -118,24 +116,6 @@ def cmd_record(args: argparse.Namespace) -> None:
     opti = OptiTrackConfig.load().with_overrides(args.opti_domain, args.opti_interface)
     cfg = config.load(args.config)
     record(Streams(opti, cfg), cfg, args.out, args.out / STATUS_FILE, args.task)
-
-
-def cmd_cameras(args: argparse.Namespace) -> None:
-    cfg = settings.load(args.settings).cameras
-    kind = cameras.hommi_section()
-    found = cameras.stations(
-        args.head or kind.get("head_camera", "realsense"), cfg.size, cfg.fps, kind, args.fake
-    )
-    running = cameras.Cameras(found, args.out)
-    print("pictures: " + ", ".join(f"{s.name} ({s.kind})" for s in found))
-    print("start NAME: record a video of each   stop: end them   Ctrl+D: quit")
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
-    try:
-        running.run(cameras.read_input())
-    except KeyboardInterrupt:
-        print()
-    finally:
-        running.close()
 
 
 def cmd_replay(args: argparse.Namespace) -> None:
@@ -214,8 +194,14 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_record)
 
     p = sub.add_parser("cameras", parents=[set_up], help="the cameras; `console` starts this")
-    p.add_argument("--head", choices=cameras.KINDS[:2], help="default: hommi.head_camera")
+    p.add_argument("--list", action="store_true", help="what is plugged in, and in which port")
+    p.add_argument(
+        "--fetch", action="store_true", help="copy the videos that are still on the other computer"
+    )
     p.add_argument("--fake", action="store_true", help="test pictures, no camera needed")
+    p.add_argument("--serve", action="store_true", help="lend them to a console elsewhere")
+    p.add_argument("--once", action="store_true", help="with --serve: until no console needs them")
+    p.add_argument("--console", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--out", type=Path, default=LOG_DIR / "video", help="default: %(default)s")
     p.set_defaults(func=cmd_cameras)
 

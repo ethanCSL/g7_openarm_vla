@@ -2,8 +2,8 @@
 # defaults of a recording session. See modules/g7_openarm_monitor/README.md.
 # No task is configured here: every rigid body that the OptiTrack driver publishes shows up by
 # itself; the driver publishes those listed under rigid_bodies: in its own parameter file. The
-# names of the base's and the grippers' bodies are in [optitrack] of config.toml, the cameras'
-# serial numbers and the kind of head camera in [hommi].
+# names of the base's and the grippers' bodies are in [optitrack] of config.toml, and which camera
+# is where in cameras.yaml.
 
 [mocap]
 # The OptiTrack driver on this computer: the files to source, then package and launch file.
@@ -14,7 +14,8 @@ launch = ["mocap_optitrack_driver", "optitrack2.launch.py"]
 off_mm = 30
 
 [robot]
-# scripts/real_robot.py on the robot computer (Thor), started over ssh. "" = the page only
+# scripts/real_robot.py on the robot computer (Thor), and the camera program where the cameras are
+# plugged into it, started over ssh. "" = the page only
 # shows whether it runs, and you start it on Thor yourself. ssh and sudo must work there
 # without a password: nobody can type one.
 ssh = ""              # e.g. "user@192.168.0.102"

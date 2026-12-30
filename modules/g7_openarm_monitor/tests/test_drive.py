@@ -277,7 +277,6 @@ def page(tmp_path, asked, monkeypatch):
         all_,
         tmp_path / "recordings",
         tmp_path / "recorder.json",
-        "realsense",
         tmp_path / "show",
         calibrator=calibrator,
     )

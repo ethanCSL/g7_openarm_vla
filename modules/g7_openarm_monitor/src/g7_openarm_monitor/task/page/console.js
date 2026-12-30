@@ -120,7 +120,7 @@ const PROGRAMS = {
   robot: { name: "手臂硬體", where: "Thor", option: ["mode", { "": "照設定檔", "base-only": "只開底盤" }] },
   arms: { name: "手臂控制", moves: true, option: ["script", { "real_vr.py": "VR 遙操作", "real.py": "滑鼠拖曳" }] },
   mocap: { name: "OptiTrack" },
-  cameras: { name: "相機", option: ["head", { realsense: "頭部 D435i", zed2: "頭部 ZED 2" }] },
+  cameras: { name: "相機" },
   recorder: { name: "錄檔" },
   link: { name: "網路檢查" },
 };
@@ -154,9 +154,12 @@ function programNote(name, one, snap) {
   if (name === "cameras") {
     const all = Object.values(app.console.cameras ?? {});
     const good = all.filter((c) => c.state === "ok");
+    const { problem, copying } = app.console.far ?? {};
+    if (problem) return [cameraBriefly(problem), problem.startsWith("starting") ? "wait" : "bad"];
     if (!all.length) return [ended || (one.state === "running" ? "啟動中" : "沒有開啟"), ended ? "bad" : one.state === "running" ? "wait" : "off"];
     const bad = Object.entries(app.console.cameras).find(([, c]) => c.state === "error");
-    return [`${good.length} / ${all.length} 台${bad ? `，${CAMERAS[bad[0]]}：${bad[1].error}` : ""}`, good.length === all.length ? "good" : "bad"];
+    const way = copying ? `，${copying.trials.length} 筆影片${copying.on ? "複製中" : "錄完再複製"}（${copying.mb} MB）` : "";
+    return [`${good.length} / ${all.length} 台${bad ? `，${CAMERAS[bad[0]]}：${cameraBriefly(bad[1].error)}` : way}`, good.length === all.length ? "good" : "bad"];
   }
   if (name === "recorder") {
     if (one.state === "outside") return ["在別的終端機", "good"];
@@ -240,7 +243,6 @@ function drawPrograms(snap) {
     const on = one.state === "running" || one.state === "stopping";
     if (el.select) {
       el.select.hidden = on || one.state === "outside" || (name === "robot" && !one.startable);
-      if (name === "cameras" && !el.select.dataset.chosen) el.select.value = app.console.head;
     }
     const { go } = el;
     if (!go.classList.contains("asking")) {
@@ -269,7 +271,11 @@ async function showOutput(name) {
   $("terminal").hidden = !command;
   if (command) {
     $("terminal-where").textContent =
-      name === "robot" ? "在 Thor 的終端機執行，會要求 sudo 密碼：" : "也可以改在控制電腦的終端機執行：";
+      name === "robot"
+        ? "在 Thor 的終端機執行，會要求 sudo 密碼："
+        : name === "cameras" && app.console.far?.address
+          ? "相機接在 Thor，在 Thor 的終端機執行，開著就好："
+          : "也可以改在控制電腦的終端機執行：";
     $("terminal-command").textContent = command;
   }
   if (!box.open) box.showModal();
@@ -298,6 +304,7 @@ function buildCameras() {
 
 function drawCameras() {
   const seen = app.console?.cameras;
+  const { problem, copying } = app.console?.far ?? {};
   for (const figure of $("pictures").children) {
     const name = figure.dataset.camera;
     const one = seen?.[name];
@@ -310,15 +317,26 @@ function drawCameras() {
     note.textContent = again
       ? film || figure.classList.contains("drawn")
         ? ""
-        : "這一筆沒有影像"
-      : !one
+        : copying?.trials.includes(app.review.name)
+          ? "影片還在 Thor，複製過來就能看"
+          : "這一筆沒有影像"
+      : !seen
         ? "相機沒有開"
-        : one.state === "error"
-          ? one.error
-          : one.state === "ok"
-            ? ""
-            : "開啟中";
-    side.textContent = !again && one?.state === "ok" ? `${one.recording != null ? "錄影 " : ""}${one.fps} fps` : "";
+        : !one
+          ? problem
+            ? figure.previousElementSibling
+              ? "" // once is enough
+              : cameraWords(problem)
+            : "cameras.yaml 沒有填這台"
+          : one.state === "error"
+            ? cameraWords(one.error)
+            : one.state === "ok"
+              ? ""
+              : "開啟中";
+    const live = !again && one?.state === "ok";
+    side.textContent = live ? `${one.recording != null ? "錄影 " : ""}${one.note ? cameraWords(one.note) : `${one.fps} fps`}` : "";
+    const where = live && one.port ? `USB 孔 ${one.port}，序號 ${one.serial || "不明"}` : "";
+    figure.title = where && one.note ? `${where}。${cameraWords(one.note)}` : where;
     side.classList.toggle("on", !again && one?.recording != null);
     if (film) follow(video, S.t - film);
   }

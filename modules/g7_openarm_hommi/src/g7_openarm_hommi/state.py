@@ -13,6 +13,7 @@ from g7_openarm_idl import Odom
 from g7_openarm_pinnzoo import PinnZooModel, build_lib_x, kinematics
 from g7_openarm_utils.layout import Joint, KinBody, low_idx
 
+from .camera import turn
 from .geometry import pose7_wxyz_to_matrix, quaternion_wxyz_to_matrix
 from .gripper import GripperWidthRange
 
@@ -28,25 +29,29 @@ COLOR_LINK_TO_OPTICAL = np.eye(4, dtype=np.float32)
 COLOR_LINK_TO_OPTICAL[:3, :3] = quaternion_wxyz_to_matrix([-0.5, 0.5, -0.5, 0.5])
 
 
-def head_camera_extrinsic(rectification: npt.ArrayLike | None = None) -> FloatArray:
-    """``HEAD_color_link`` -> frame of the head pointmap.
+def head_camera_extrinsic(
+    rectification: npt.ArrayLike | None = None, rotate: int = 0
+) -> FloatArray:
+    """``HEAD_color_link`` -> frame of the head pointmap, whose picture is upright.
 
-    ``rectification`` is the stereo ``R1`` (raw left -> rectified left).
+    ``rectification`` is the stereo ``R1`` (raw left -> rectified left) of a camera whose
+    pictures are turned by ``rotate`` degrees.
     """
     extrinsic = COLOR_LINK_TO_OPTICAL.astype(np.float64)
     if rectification is not None:
         rect = np.eye(4)
         rect[:3, :3] = np.asarray(rectification, dtype=np.float64).T
-        extrinsic = extrinsic @ rect
+        extrinsic = extrinsic @ turn(rotate) @ rect @ turn(rotate).T
     return extrinsic.astype(np.float32)
 
 
 def head_extrinsic(cfg: HommiConfig) -> FloatArray:
     if cfg.head_camera != "zed2":
+        # The model has the D435i as it is mounted, upside down: its colour lens is on that side.
         return COLOR_LINK_TO_OPTICAL.copy()
     from .zed_camera import rectification_rotation
 
-    return head_camera_extrinsic(rectification_rotation())
+    return head_camera_extrinsic(rectification_rotation(), cfg.camera_rotation("head"))
 
 
 class StateHistory:

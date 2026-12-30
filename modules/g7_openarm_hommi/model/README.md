@@ -5,7 +5,7 @@ Place the HoMMI ego3d deployment artifact here:
   and TensorRT engines, built from `ego3d_policy.pt` on each deployment machine with
   `uv run python scripts/build_hommi_engine.py`
 - `ffs/20_30_48_iters_8_res_576x960.onnx` and `.yaml` -- official Fast-FoundationStereo
-  single ONNX (Google Drive release), needed only with `head_camera = "zed2"`
+  single ONNX (Google Drive release), needed only with a `zed2` head in `cameras.yaml`
 - `ffs/20_30_48_iters_8_res_576x960.engine` -- built from the ONNX on each deployment
   machine with `uv run python scripts/build_ffs_engine.py`
 

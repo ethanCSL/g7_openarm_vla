@@ -1,14 +1,11 @@
 """The three cameras: a small live picture for the page, and a video per trial.
 
-    uv run scripts/task_monitor.py cameras --head zed2
+    uv run scripts/task_monitor.py cameras
 
 A program of its own, so nothing here can delay the recorder or the monitor. The console
 starts it and writes ``start NAME`` and ``stop`` to its input; the live pictures and the
-status go through files in memory (PREVIEWS). The serial numbers and the kind of head camera
-are [hommi]'s in config.toml, because these are the policy's cameras.
-
-A video has a constant frame rate, a camera does not quite: the time of every frame, on the
-clock of the other streams, is in the CSV file next to it.
+status go through files in memory (PREVIEWS). cameras.yaml says which camera is where. Cameras
+that are plugged into another computer: remote_cameras.py.
 """
 
 from __future__ import annotations
@@ -18,30 +15,40 @@ import json
 import os
 import queue
 import re
-import shutil
-import subprocess
 import sys
 import threading
 import time
-import tomllib
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
 import cv2
 import numpy as np
 
-NAMES = ("head", "left_wrist", "right_wrist")
-KINDS = ("realsense", "zed2", "fake")
+from g7_openarm_config import cameras as layout
+from g7_openarm_config import load_config_file
+
+from .video import Video
+
+NAMES = layout.PLACES
 PREVIEWS = Path("/dev/shm" if Path("/dev/shm").is_dir() else "/tmp") / f"g7-cameras-{os.getuid()}"
 PREVIEW_HZ, PREVIEW_WIDTH, PREVIEW_QUALITY = 10.0, 480, 75
 RETRY_S = 3.0
 SILENT_S = 1.0
-WAITING = 90  # frames the encoder may be behind before some are dropped
+
+
+TURNS = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+
+def upright(image: np.ndarray, rotate: int) -> np.ndarray:
+    """A copy, turned clockwise by ``rotate`` degrees."""
+    return cv2.rotate(image, TURNS[rotate]) if rotate else image.copy()
 
 
 class Camera(Protocol):
+    where: dict[str, str]  # its USB port, its serial number, and what is odd about them
+
     def read(self) -> tuple[np.ndarray, float | None]:
         """The next BGR image, and when the camera says it took it [s], if it does."""
 
@@ -49,13 +56,19 @@ class Camera(Protocol):
 
 
 class RealSense:
-    """Colour of a D435i."""
+    """Colour of a D435i, upright as cameras.yaml says."""
 
-    def __init__(self, serial: str, size: tuple[int, int], fps: int) -> None:
+    def __init__(
+        self, serial: str, size: tuple[int, int], fps: int, rotate: int | None = None
+    ) -> None:
         import pyrealsense2 as rs
 
         if not serial:
-            raise ValueError("no serial number in [hommi] of config.toml")
+            where = layout.load().address
+            there = "" if layout.is_here(where) else f", the cameras are on {where}"
+            raise ValueError(f"not plugged in here, see {layout.CAMERAS_FILENAME}{there}")
+        self.where = {"serial": serial}
+        self._rotate = layout.rotation(serial) if rotate is None else rotate
         config = rs.config()
         config.enable_device(serial)
         config.enable_stream(rs.stream.color, *size, rs.format.bgr8, fps)
@@ -69,9 +82,8 @@ class RealSense:
             raise RuntimeError("a frame without colour")
         # Global time is the camera's clock fitted to this computer's.
         known = frame.get_frame_timestamp_domain() == self._computer_clock
-        return np.asanyarray(
-            frame.get_data()
-        ).copy(), frame.get_timestamp() / 1e3 if known else None
+        image = upright(np.asanyarray(frame.get_data()), self._rotate)
+        return image, frame.get_timestamp() / 1e3 if known else None
 
     def close(self) -> None:
         self._pipeline.stop()
@@ -80,9 +92,11 @@ class RealSense:
 class Zed2:
     """The left eye of a ZED 2, rectified as the policy's head camera is (zed_camera.py)."""
 
-    def __init__(self, fps: int) -> None:
+    def __init__(self, fps: int, rotate: int | None = None) -> None:
         from g7_openarm_hommi import zed_camera
 
+        self.where: dict[str, str] = {}
+        self._rotate = layout.rotation() if rotate is None else rotate
         self._rectify = zed_camera.Rectifier(zed_camera.load_zed_conf(), zed_camera.STEREO_SIZE)
         node, (width, height) = zed_camera.find_zed2(), zed_camera.CAPTURE_SIZE
         self._capture = cv2.VideoCapture(node, cv2.CAP_V4L2)
@@ -99,7 +113,7 @@ class Zed2:
         if not ok:
             raise RuntimeError("no frame")
         half = frame.shape[1] // 2
-        return self._rectify(frame[:, :half], frame[:, half:])[0], None
+        return upright(self._rectify(frame[:, :half], frame[:, half:])[0], self._rotate), None
 
     def close(self) -> None:
         self._capture.release()
@@ -110,6 +124,7 @@ class Fake:
 
     def __init__(self, name: str, size: tuple[int, int], fps: int) -> None:
         self._name, self._size, self._period = name, size, 1.0 / fps
+        self.where: dict[str, str] = {}
         self._due = time.monotonic()
         w, h = size
         x, y = np.meshgrid(np.linspace(0, 1, w), np.linspace(0, 1, h))
@@ -133,101 +148,22 @@ class Fake:
         pass
 
 
-def _encoder(path: Path, size: tuple[int, int], fps: int) -> Callable[[np.ndarray | None], None]:
-    """Takes BGR frames, and None at the end. H.264 where ffmpeg is there, else MPEG-4."""
-    if ffmpeg := shutil.which("ffmpeg"):
-        form = f"-f rawvideo -pix_fmt bgr24 -s {size[0]}x{size[1]} -r {fps} -i -".split()
-        # A key frame a second: training reads single frames, not whole videos.
-        code = f"-c:v libx264 -preset veryfast -crf 18 -g {fps} -pix_fmt yuv420p -threads 2".split()
-        process = subprocess.Popen(
-            [ffmpeg, "-loglevel", "error", "-y", *form, "-an", *code, str(path)],
-            stdin=subprocess.PIPE,
-            start_new_session=True,
-        )
-        assert process.stdin
-        pipe = process.stdin
-
-        def feed(frame: np.ndarray | None) -> None:
-            if frame is not None:
-                pipe.write(frame.tobytes())
-                return
-            pipe.close()
-            if process.wait(30):
-                raise RuntimeError(f"ffmpeg failed with code {process.returncode}")
-
-        return feed
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter.fourcc(*"mp4v"), fps, size)
-    if not writer.isOpened():
-        raise RuntimeError(f"cannot write {path}")
-
-    def write(frame: np.ndarray | None) -> None:
-        if frame is None:
-            writer.release()
-        else:
-            writer.write(frame)
-
-    return write
-
-
-class Video:
-    """One trial of one camera, written by its own thread."""
-
-    def __init__(self, path: Path, size: tuple[int, int], fps: int) -> None:
-        self.path, self.frames, self.dropped, self.error = path, 0, 0, ""
-        self.start: float | None = None  # when the first frame arrived
-        self.gap, self._newest = 0.0, time.time()  # s, the longest time without a picture
-        self._queue: queue.Queue[tuple[np.ndarray, float, float | None] | None]
-        self._queue = queue.Queue(WAITING)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._thread = threading.Thread(target=self._write, args=(size, fps), daemon=True)
-        self._thread.start()
-
-    def add(self, image: np.ndarray, arrived: float, taken: float | None) -> None:
-        self._waited(arrived)
-        try:
-            self._queue.put_nowait((image, arrived, taken))
-            self.start = self.start or arrived
-        except queue.Full:
-            self.dropped += 1
-
-    def _waited(self, now: float) -> None:
-        self.gap, self._newest = max(self.gap, now - self._newest), now
-
-    def _write(self, size: tuple[int, int], fps: int) -> None:
-        try:
-            feed = _encoder(self.path, size, fps)
-            with self.path.with_suffix(".csv").open("w") as times:
-                times.write("frame,arrived_s,taken_s\n")
-                while item := self._queue.get():
-                    image, arrived, taken = item
-                    feed(image)
-                    said = "" if taken is None else f"{taken:.6f}"
-                    times.write(f"{self.frames},{arrived:.6f},{said}\n")
-                    self.frames += 1
-            feed(None)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
-            self.error = str(e) or type(e).__name__
-            while self._queue.get():  # nothing may wait for a video that failed
-                pass
-
-    def finish(self) -> dict[str, Any]:
-        self._waited(time.time())
-        self._queue.put(None)
-        self._thread.join(40.0)
-        return {
-            "frames": self.frames,
-            "dropped": self.dropped,
-            "start": self.start,
-            "error": self.error,
-            "gap": round(self.gap, 1),
-        }
-
-
 class Station:
     """One camera: opened, and opened again when it fails, its newest picture on show."""
 
-    def __init__(self, name: str, kind: str, open_: Callable[[], Camera], fps: int) -> None:
+    def __init__(
+        self,
+        name: str,
+        kind: str,
+        open_: Callable[[], Camera],
+        fps: int,
+        ahead: Callable[[], float] = lambda: 0.0,
+        compression: int = layout.COMPRESSION,
+    ) -> None:
+        """``ahead`` and ``compression``: see Video."""
         self.name, self.kind, self._open, self._fps = name, kind, open_, fps
+        self._ahead, self._where = ahead, dict[str, str]()
+        self._compression = compression
         self._lock = threading.Lock()
         self._newest: np.ndarray | None = None
         self._arrivals: deque[float] = deque(maxlen=2 * fps)
@@ -242,6 +178,7 @@ class Station:
             camera: Camera | None = None
             try:
                 camera = self._open()
+                self._where = camera.where
                 while not self._stop.is_set():
                     image, taken = camera.read()
                     now = time.time()
@@ -288,6 +225,7 @@ class Station:
             "fps": len(recent),
             "size": size,
             "recording": video.frames if video else None,
+            **self._where,
         }
 
     def start(self, folder: Path) -> str:
@@ -296,7 +234,8 @@ class Station:
             if self._newest is None:
                 return self._error or "no picture yet"
             h, w = self._newest.shape[:2]
-            self._video = Video(folder / f"{self.name}.mp4", (w, h), self._fps)
+            path = folder / f"{self.name}.mp4"
+            self._video = Video(path, (w, h), self._fps, self._ahead, self._compression)
         return ""
 
     def finish(self) -> dict[str, Any] | None:
@@ -309,7 +248,7 @@ class Station:
         self._thread.join(3.0)
 
 
-def _store(path: Path, data: bytes) -> None:
+def store(path: Path, data: bytes) -> None:
     """Whole or not at all: the console reads while this writes."""
     partial = path.with_name(f".{path.name}.partial")
     partial.write_bytes(data)
@@ -317,8 +256,18 @@ def _store(path: Path, data: bytes) -> None:
 
 
 class Cameras:
-    def __init__(self, stations: list[Station], out: Path, previews: Path = PREVIEWS) -> None:
+    def __init__(
+        self,
+        stations: list[Station],
+        out: Path,
+        previews: Path = PREVIEWS,
+        placed: Placed | None = None,
+        finished: Callable[[Path, dict[str, Any]], None] = lambda folder, last: None,
+    ) -> None:
+        """``placed``: where the stations come from, asked again and again. ``finished``: called
+        with the folder of every trial and what became of its videos."""
         self.stations, self._out, self._previews = stations, out, previews
+        self._placed, self._finished = placed, finished
         self._trial: str | None = None
         self._last: dict[str, Any] | None = None
         self._missing: dict[str, str] = {}  # cameras without a picture as the trial began
@@ -345,6 +294,8 @@ class Cameras:
         trial, self._trial = self._trial, None
         done = {s.name: v for s in self.stations if (v := s.finish())}
         self._last = {"trial": trial, "videos": done, "missing": self._missing}
+        if done:
+            self._finished(self._out / trial, self._last)
         for name, video in done.items():
             more = f", {video['dropped']} dropped" if video["dropped"] else ""
             print(f"{trial} {name}: {video['frames']} frames{more} {video['error']}")
@@ -353,13 +304,24 @@ class Cameras:
     def report(self) -> None:
         cameras = {station.name: station.status() for station in self.stations}
         status = {"updated": time.time(), "cameras": cameras, "trial": self._trial}
-        _store(self._previews / "status.json", json.dumps(status | {"last": self._last}).encode())
+        status |= {"last": self._last, "problem": self._placed.problem if self._placed else ""}
+        store(self._previews / "status.json", json.dumps(status).encode())
+
+    def _look_again(self) -> None:
+        """At cameras.yaml: a camera may have got another place."""
+        if self._placed is None or self._trial is not None:
+            return
+        if (stations := self._placed.stations()) is not None:
+            for station in self.stations:
+                station.close()
+                (self._previews / f"{station.name}.jpg").unlink(missing_ok=True)
+            self.stations = stations
 
     def show(self) -> None:
         for station in self.stations:
             path = self._previews / f"{station.name}.jpg"
             if data := station.preview():
-                _store(path, data)
+                store(path, data)
             else:
                 path.unlink(missing_ok=True)
 
@@ -384,6 +346,7 @@ class Cameras:
             now = time.monotonic()
             due = max(due + 1.0 / PREVIEW_HZ, now)
             if now >= told:
+                self._look_again()
                 self.report()
                 told = now + 0.5
 
@@ -405,26 +368,77 @@ def read_status(previews: Path = PREVIEWS) -> dict[str, Any] | None:
     return status if time.time() - status.get("updated", 0.0) < 10.0 else None
 
 
-def stations(
-    head: str, size: tuple[int, int], fps: int, hommi: Mapping[str, Any], fake: bool = False
+def _open(place: layout.Place, size: tuple[int, int], fps: int) -> Camera:
+    """The camera that is there now: it may have been changed, or put into another port."""
+    found = layout.choose(place, layout.plugged())
+    camera = (
+        Zed2(fps, place.rotate)
+        if place.kind == "zed2"
+        else RealSense(found.serial, size, fps, place.rotate)
+    )
+    note = layout.remark(place, found)
+    camera.where = {"port": found.port, "serial": found.serial, "note": note}
+    return camera
+
+
+class Placed:
+    """The stations that cameras.yaml describes, and new ones when somebody has changed it."""
+
+    def __init__(
+        self,
+        path: Path,
+        size: tuple[int, int],
+        fps: int,
+        ahead: Callable[[], float] = lambda: 0.0,
+    ) -> None:
+        self._path, self._size, self._fps, self._ahead = path, size, fps, ahead
+        self._seen: tuple[int, int] | None = None
+        self.problem = ""
+
+    def stations(self) -> list[Station] | None:
+        """None while the file is as it was, or cannot be read."""
+        try:
+            stat = self._path.stat()
+            now = stat.st_mtime_ns, stat.st_size
+        except OSError:
+            now = (0, 0)
+        if now == self._seen:
+            return None
+        self._seen = now
+        try:
+            said = layout.read(self._path)
+        except (OSError, ValueError) as e:
+            self.problem = str(e)
+            return None
+        self.problem = "" if said.places else f"no camera in {self._path.name}"
+
+        def opener(place: layout.Place) -> Callable[[], Camera]:
+            return lambda: _open(place, self._size, self._fps)
+
+        return [
+            Station(p.name, p.kind, opener(p), self._fps, self._ahead, said.compression)
+            for p in said.places.values()
+        ]
+
+
+def fakes(
+    size: tuple[int, int], fps: int, ahead: Callable[[], float] = lambda: 0.0
 ) -> list[Station]:
-    def opener(name: str, kind: str) -> Callable[[], Camera]:
-        if kind == "fake":
-            return lambda: Fake(name, size, fps)
-        if kind == "zed2":
-            return lambda: Zed2(fps)
-        serial = str(hommi.get(f"{name}_camera_serial", ""))
-        return lambda: RealSense(serial, size, fps)
+    def opener(name: str) -> Callable[[], Camera]:
+        return lambda: Fake(name, size, fps)
 
-    kinds = dict.fromkeys(NAMES, "realsense") | {"head": head}
-    if fake:
-        kinds = dict.fromkeys(NAMES, "fake")
-    return [Station(name, kind, opener(name, kind), fps) for name, kind in kinds.items()]
+    return [Station(name, "fake", opener(name), fps, ahead) for name in NAMES]
 
 
-def hommi_section(path: Path = Path("config.toml")) -> dict[str, Any]:
-    with path.open("rb") as f:
-        return tomllib.load(f).get("hommi", {})
+def hommi_section() -> dict[str, Any]:
+    """[hommi] of config.toml with what cameras.yaml says, for programs that open the cameras by
+    their serial numbers (the policy): ``head_camera`` and ``<place>_camera_serial``."""
+    places = layout.load()
+    section = dict(load_config_file().get("hommi", {})) | {"head_camera": places.head}
+    for name in NAMES:
+        with contextlib.suppress(layout.CameraError):
+            section[f"{name}_camera_serial"] = layout.serial_of(name, places)
+    return section
 
 
 def read_input() -> queue.Queue[str | None]:

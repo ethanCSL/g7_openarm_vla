@@ -35,14 +35,13 @@ class Console:
         programs: Programs,
         recordings: Path,
         recorder_file: Path,
-        head_camera: str,
         previews: Path = cameras.PREVIEWS,
         calibrator: Calibrator | None = None,
     ) -> None:
         self.key = secrets.token_urlsafe(16)
         self.programs, self._recorder_file = programs, recorder_file
         self.calibrator, self.driver = calibrator, Driver(programs)
-        self._head_camera, self._previews = head_camera, previews
+        self._previews = previews
         self.trials = Trials(recordings / "console", recordings, recordings / "video")
         self._tasks_file = recordings / "console" / "tasks.json"
         self._task = ""
@@ -140,11 +139,7 @@ class Console:
         if not isinstance(options, dict):
             raise ProgramError("選項格式不對")
         if action == "start":
-            if name == "cameras":
-                options = {"head": self._head_camera} | options
             self.programs.start(name, options)
-            if name == "cameras":
-                self._head_camera = options["head"]
             return
         with self._lock:
             if name == "recorder" and self.session.phase != IDLE:
@@ -231,7 +226,8 @@ class Console:
             "drive": self.driver.state(),
             "trials": trials,
             "cameras": seen["cameras"] if seen else None,
-            "head": self._head_camera,
+            # Where they are on another computer: what is wrong there, and videos on their way.
+            "far": {k: seen.get(k) for k in ("problem", "address", "copying")} if seen else None,
             "task": self._task,
             "tasks": [task for task in self._ignored if task],
             "ignored": self._ignored.get(self._task, []),

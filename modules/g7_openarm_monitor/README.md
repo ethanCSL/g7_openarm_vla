@@ -139,7 +139,7 @@ Thor 用 `wbc` 啟動時這個頁籤也能用，差別是手臂由控制器維�
 ## 收資料
 
 第一次使用前，先檢查 [`console.toml`](../../console.toml) 的 OptiTrack 驅動路徑，
-以及 `config.toml` 的 `[hommi]` 裡三台相機的序號與 `head_camera`。底座與兩個夾爪在 Motive 的名稱
+以及 [`cameras.yaml`](../../cameras.yaml) 裡每台相機的 USB 孔（見下面的「相機」）。底座與兩個夾爪在 Motive 的名稱
 設在 `config.toml` 的 `[optitrack]`，其他剛體在操作台不用設定。
 兩台電腦接機器人網路的網路卡寫在 [`network.yaml`](../../network.yaml)，指令前面不必再打 `G7_DDS_INTERFACE`。
 
@@ -197,7 +197,7 @@ uv run scripts/task_monitor.py console --open
 |---|---|
 | `logs/recordings/<試驗>.npz` | 手臂狀態、手臂命令與每個剛體的原始訊號，任務、備註與必要的剛體在 `meta` |
 | `logs/recordings/video/<試驗>/<相機>.mp4` | H.264 影片 |
-| `logs/recordings/video/<試驗>/<相機>.csv` | 每一格的到達時間 `arrived_s` 與相機自己的時間 `taken_s`，用來和 `.npz` 對齊 |
+| `logs/recordings/video/<試驗>/<相機>.csv` | 每一格的到達時間 `arrived_s` 與相機自己的時間 `taken_s`，都是控制電腦的時鐘，用來和 `.npz` 對齊。`clock_ahead_s` 是接相機那台電腦的時鐘快多少，前兩欄已經扣掉 |
 | `logs/recordings/console/trials.json` | 每一筆的任務、秒數、警告與是否保留 |
 | `logs/recordings/console/tasks.json` | 用過的任務，以及各任務不需要的剛體 |
 | `logs/recordings/console/<試驗>.json.gz` | 在頁面回放用的紀錄 |
@@ -218,15 +218,61 @@ uv run scripts/task_monitor.py record --task "倒水"
 
 ### 相機
 
-固定三台：`head`、`left_wrist`、`right_wrist`。頭部可以是 D435i 或 ZED 2，啟動前在頁面選，
-預設值是 `config.toml` 的 `head_camera`。腕部用 D435i，只錄彩色影像。ZED 2 錄校正後的左眼。
-一台斷線不影響其他相機，也不會中止錄製，它會每隔幾秒自動重連。HoMMI 推論程式也會用同樣的相機，
-兩邊不能同時開。
+最多三台：`head`、`left_wrist`、`right_wrist`。頭部可以是 D435i 或 ZED 2，腕部用 D435i，只錄彩色影像。
+ZED 2 錄校正後的左眼。一台斷線不影響其他相機，也不會中止錄製，它會每隔幾秒自動重連。
+
+**哪台相機在哪裡，寫在 [`cameras.yaml`](../../cameras.yaml)。** 先查現在接了哪些，兩台電腦都可以執行：
+
+```console
+$ uv run scripts/task_monitor.py cameras --list
+port  camera  serial        USB  place
+4-1   D435I   349622071134  3.2  head
+left_wrist: no port and no serial in cameras.yaml, not used
+right_wrist: no port and no serial in cameras.yaml, not used
+```
+
+再把 `port`（或 `serial`）填到對應的位置。分不出哪台是哪台時，先隨便填，看頁面上的畫面再對調。
+改**接著相機那台電腦**上的檔案，存檔後幾秒內就換過去，不必重開程式；錄到一半不會換。
+
+- 只填 `port`：那個孔插哪一台就用哪一台，換相機不用改。
+- 填了 `serial`：只認那一台，插到別的孔也找得到，頁面會提醒孔位不一樣。
+- 兩個都空著：這個位置沒有相機，錄製時不會警告。
+- `compression`：影片壓縮的程度，數字越大檔案越小。預設 $27$ 時，D435i 夜景實測約 $5\ \mathrm{Mbit/s}$，
+  估計三台錄 30 秒共 $60\ \mathrm{MB}$，複製約 13 秒。$30$ 以上看得出細紋變糊。
+- `rotate`：相機倒著裝就填 $180$，畫面順時針轉這麼多度才顯示和存檔，也可以填 $90$ 或 $270$。
+  HoMMI 也用轉正的畫面，深度和相機參數會一起轉。頭部的 D435i 是倒著裝的，預設就是 $180$。
+- 要用 USB 3 的孔和線。掉到 USB 2 時頁面會說，同一個實體孔在 USB 2 會是另一個名稱（例如 `2-1` 變成 `1-2`）。
+
+HoMMI 也照這個檔案開相機。一台相機同時只能給一個程式用，跑 HoMMI 或 policy 之前先在頁面停掉相機程式，
+Thor 上的那一個可以留著，沒有操作台連著時它不會佔用相機。
+
+#### 相機接在 Thor 上
+
+`cameras.yaml` 的 `address` 填 Thor 的 IP。在 Thor 開一個終端機，開著就好：
+
+```bash
+uv run scripts/task_monitor.py cameras
+```
+
+再到頁面啟動相機。填好 `console.toml` 的 `[robot] ssh` 時，頁面會自己到 Thor 上啟動它，不必開終端機。
+
+- **影片在 Thor 上壓縮並存檔**，用顯示卡（GStreamer 的 `nvh264enc`），錄製時不經過網線。
+  那時網線上只有小預覽圖，實測一台 $2.3\ \mathrm{Mbit/s}$，三台約 $7\ \mathrm{Mbit/s}$。原始畫面一台就要
+  $640 \times 480 \times 24 \times 30 \approx 221\ \mathrm{Mbit/s}$，超過實驗室現在 $100\ \mathrm{Mbit/s}$ 的網線。
+- **錄完才複製到控制電腦**，存在上面表格的位置，最快 $40\ \mathrm{Mbit/s}$，而且排在手臂訊號後面。
+  錄製中會停下來，錄完從中斷的地方繼續，每個檔案都比對過 SHA-256。「程式」的相機那一行會顯示還剩幾筆、多少 MB。
+- 關掉操作台時還沒複製完也沒關係，下次啟動相機會繼續。也可以手動執行
+  `uv run scripts/task_monitor.py cameras --fetch`。
+- Thor 上的原檔會留著，在 `logs/recordings/video/`，空間不夠時自己刪。資料夾裡有 `copied` 的才是複製過的。
+- **時間以控制電腦的時鐘為準**，和手臂、mocap 相同。控制電腦每 0.25 秒問一次 Thor 的時間，取來回最快的那次，
+  誤差不超過來回時間的一半（實測來回約 $0.5\ \mathrm{ms}$）。任何一台對時跳了一下，下一次詢問就會跟上。
+- 網路斷 15 秒以上，Thor 會把那一段影片存完並關掉相機。接回來之後，那一筆不會重錄。
+- 同時只能有一個操作台用這些相機。連接埠是 TCP 8766，只在 `address` 那張網路卡上開放，沒有加密。
 
 ### 從頁面啟動 Thor 上的程式
 
 `console.toml` 的 `[robot] ssh` 填上 Thor 的帳號與位址後，頁面就能啟動和停止 `real_robot.py`。
-前提是從控制電腦 `ssh` 過去不用密碼，而且它在 Thor 上執行 `sudo` 也不用密碼。
+前提是從控制電腦 `ssh` 過去不用密碼，而且它在 Thor 上執行 `sudo` 也不用密碼。Thor 上的相機程式也會用它啟動。
 ssh 斷線或操作台關掉時，`real_robot.py` 會繼續執行並維持手臂姿勢。
 
 ### 誰可以操作

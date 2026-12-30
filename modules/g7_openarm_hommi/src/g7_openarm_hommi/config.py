@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from g7_openarm_config import BaseConfig, DDSConfig
+from g7_openarm_config import BaseConfig, DDSConfig, cameras
 
 
 def _bool(section: Mapping[str, Any], key: str, default: bool) -> bool:
@@ -20,13 +20,10 @@ class HommiConfig(BaseConfig):
     device: str
     camera_fps: int
     camera_timeout_ms: int
-    head_camera_serial: str
-    left_wrist_camera_serial: str
-    right_wrist_camera_serial: str
     latency_compensation: bool
     inference_precision: str  # "fp32" (as trained) or "fp16" (faster on the GPU)
     inference_backend: str  # "tensorrt" (engines built per machine) or "torch"
-    head_camera: str  # "realsense" or "zed2"
+    head_camera: str  # "realsense" or "zed2", from cameras.yaml
     trajectory_speed: float  # playback speed of predicted chunks (0.5 = half speed)
     gpu_turns: bool  # policy and ZED stereo take turns on the GPU instead of sharing it
     color_correction: bool  # apply calibration/camera_color.json to head + wrist cameras
@@ -80,24 +77,24 @@ class HommiConfig(BaseConfig):
         return 1.0 / self.publish_hz
 
     def camera_serials(self) -> dict[str, str]:
-        """Return the real camera serials; an empty string means "not configured"."""
-        serials = {
-            "head": self.head_camera_serial,
-            "left": self.left_wrist_camera_serial,
-            "right": self.right_wrist_camera_serial,
-        }
-        if self.head_camera == "zed2":
-            del serials["head"]
-        for name, serial in serials.items():
-            if not serial:
-                key = "head_camera_serial" if name == "head" else f"{name}_wrist_camera_serial"
-                raise ValueError(
-                    f"hommi.{key} is not set; fill in the D435i serial "
-                    "(see `rs-enumerate-devices -s`)"
-                )
+        """The serials of the D435i as cameras.yaml has them. Raises CameraError where one is
+        not plugged in."""
+        names = ("left", "right") if self.head_camera == "zed2" else ("head", "left", "right")
+        serials = {name: self.camera_serial(name) for name in names}
         if len(set(serials.values())) != len(serials):
-            raise ValueError(f"hommi camera serials must be distinct, got {serials}")
+            raise ValueError(f"cameras.yaml: one camera is at two places: {serials}")
         return serials
+
+    @staticmethod
+    def camera_serial(name: str) -> str:
+        """Of one D435i: head, left or right."""
+        return cameras.serial_of(name if name == "head" else f"{name}_wrist")
+
+    @staticmethod
+    def camera_rotation(name: str) -> int:
+        """Degrees clockwise until the picture of head, left or right is upright."""
+        place = cameras.load().places.get(name if name == "head" else f"{name}_wrist")
+        return place.rotate if place else 0
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> HommiConfig:
@@ -110,9 +107,6 @@ class HommiConfig(BaseConfig):
             device=str(section.get("device", "cuda:0")),
             camera_fps=int(section.get("camera_fps", 30)),
             camera_timeout_ms=int(section.get("camera_timeout_ms", 1000)),
-            head_camera_serial=str(section.get("head_camera_serial", "")),
-            left_wrist_camera_serial=str(section.get("left_wrist_camera_serial", "")),
-            right_wrist_camera_serial=str(section.get("right_wrist_camera_serial", "")),
             latency_compensation=_bool(section, "latency_compensation", True),
             inference_precision=str(section.get("inference_precision", "fp16")),
             inference_backend=str(section.get("inference_backend", "tensorrt")),

@@ -84,7 +84,11 @@ def main() -> None:
         serials = config.camera_serials()
         for side in ("left", "right"):
             cameras[side] = RealSenseCamera(
-                serials[side], name=side, with_depth=False, fps=config.camera_fps
+                serials[side],
+                name=side,
+                with_depth=False,
+                fps=config.camera_fps,
+                rotate=config.camera_rotation(side),
             )
 
     print("waiting for rt/lowstate and rt/odom ...")

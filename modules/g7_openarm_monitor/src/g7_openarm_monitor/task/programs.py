@@ -26,7 +26,7 @@ from typing import Any
 
 from g7_openarm_config.config import CONTROL_MODE_ENV
 
-from .settings import ConsoleSettings
+from .settings import ConsoleSettings, RobotSettings
 
 SCRIPTS = Path("scripts")
 KEEP_LINES = 400
@@ -43,7 +43,6 @@ OPTIONS: dict[str, dict[str, tuple[str, ...]]] = {
         "mode": ("", BASE_MODE, "wbc", "left-arm", "right-arm"),
     },
     "robot": {"mode": ("", BASE_MODE)},
-    "cameras": {"head": ("realsense", "zed2")},
 }
 # What the page may type into the operator console of scripts/real_vr.py and real.py.
 ARM_COMMANDS = (
@@ -82,6 +81,32 @@ _ARM_STATUS = re.compile(
 def _mode(mode: str) -> str:
     """For the front of a command line."""
     return f"{CONTROL_MODE_ENV}={mode} " if mode else ""
+
+
+def over_ssh(robot: RobotSettings, script: str) -> list[str]:
+    """The command that runs a script on the robot computer."""
+    return [
+        "ssh",
+        *("-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5"),
+        robot.ssh,
+        script,
+    ]
+
+
+def start_cameras_there(robot: RobotSettings) -> str:
+    """The camera program on the robot computer. It ends by itself when no console needs it.
+    Returns why it could not be started."""
+    script = (
+        f"cd {robot.directory} && mkdir -p logs/console || exit 1\n"
+        "(nohup setsid .venv/bin/python -u scripts/task_monitor.py cameras --serve --once "
+        "> logs/console/cameras.log 2>&1 < /dev/null &)"
+    )
+    try:
+        done = subprocess.run(over_ssh(robot, script), capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        return str(e)
+    told = (done.stdout + done.stderr).strip().splitlines()
+    return (told[-1] if told else f"ssh ended with {done.returncode}") if done.returncode else ""
 
 
 class ProgramError(RuntimeError):
@@ -203,7 +228,7 @@ def _elsewhere(own: set[int]) -> dict[str, str]:
             found["robot"] = "real_robot.py"
         elif "task_monitor.py" in names and "record" in rest:
             found["recorder"] = "task_monitor.py record"
-        elif "task_monitor.py" in names and "cameras" in rest:
+        elif "task_monitor.py" in names and "cameras" in rest and "--serve" not in rest:
             found["cameras"] = "task_monitor.py cameras"
         elif names[0].startswith("mocap_optitrack") or (
             "launch" in rest and "mocap_optitrack_driver" in rest
@@ -246,7 +271,7 @@ class Programs:
         if name == "recorder":
             return python("task_monitor.py", "record")
         if name == "cameras":
-            return python("task_monitor.py", "cameras", "--head", chosen["head"])
+            return python("task_monitor.py", "cameras", "--console")
         if name == "link":
             return python("dds_link_check.py", "--minutes", "1")
         if name == "mocap":
@@ -259,15 +284,7 @@ class Programs:
             return ["bash", "-c", f"{script}exec ros2 launch {shlex.join(mocap.launch)}"]
         if not self.settings.robot.ssh:
             raise ProgramError("console.toml 的 [robot] ssh 還沒填，請到 Thor 上啟動")
-        return self._ssh(self._remote_start(chosen["mode"]))
-
-    def _ssh(self, script: str) -> list[str]:
-        return [
-            "ssh",
-            *("-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5"),
-            self.settings.robot.ssh,
-            script,
-        ]
+        return over_ssh(self.settings.robot, self._remote_start(chosen["mode"]))
 
     _REMOTE_LOG, _REMOTE_PID = "logs/console/robot.log", "logs/console/robot.pid"
 
@@ -292,12 +309,14 @@ class Programs:
     def _remote_stop(self) -> None:
         directory, pid = self.settings.robot.directory, self._REMOTE_PID
         script = f"cd {directory} && {self._remote_runs()} && kill -TERM $(cat {pid})"
-        subprocess.run(self._ssh(script), capture_output=True, timeout=15, check=False)
+        command = over_ssh(self.settings.robot, script)
+        subprocess.run(command, capture_output=True, timeout=15, check=False)
 
     def _remote_alive(self) -> bool:
         script = f"cd {self.settings.robot.directory} && {self._remote_runs()}"
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            done = subprocess.run(self._ssh(script), capture_output=True, timeout=15, check=False)
+            command = over_ssh(self.settings.robot, script)
+            done = subprocess.run(command, capture_output=True, timeout=15, check=False)
             return done.returncode == 0
         return False
 
@@ -466,4 +485,5 @@ class Programs:
             "robot": "uv run scripts/real_robot.py",
             "robot_base": "uv run scripts/real_robot.py --base-only",
             "arms": "uv run scripts/real_vr.py --remote-hardware",
+            "cameras": "uv run scripts/task_monitor.py cameras",
         }

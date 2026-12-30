@@ -142,14 +142,36 @@ const CHECKS = [
   [/^a motor missed its feedback for ([\d.]+)%/, (m) => `馬達有 ${m[1]}% 的時間沒有回報`],
   [/^(\w+) camera: (\d+) frames dropped$/, (m) => `${CAMERAS[m[1]] ?? m[1]}相機漏存 ${m[2]} 格`],
   [/^(\w+) camera: no picture for ([\d.]+) s$/, (m) => `${CAMERAS[m[1]] ?? m[1]}相機有 ${m[2]} 秒沒有畫面`],
-  [/^(\w+) camera: not recorded, (.*)$/, (m) => `${CAMERAS[m[1]] ?? m[1]}相機沒有錄到：${m[2]}`],
+  [/^(\w+) camera: not recorded, (.*)$/, (m) => `${CAMERAS[m[1]] ?? m[1]}相機沒有錄到：${cameraWords(m[2])}`],
   [/^(\w+) sent nothing at (\d+) s$/, (m) => `${m[1] === "vr" ? "Quest" : m[1]} 在第 ${m[2]} 秒沒有送資料，兩手停在原地`],
   [/^the arms stopped following at (\d+) s \((.*)\)$/, (m) => `手臂在第 ${m[1]} 秒停止跟隨（${m[2]}）`],
   [/^the arms never followed \((.*)\)$/, (m) => `整筆錄製手臂都沒有跟隨（${m[1]}），要先等「回初始姿勢」到位，再按「開始跟隨」`],
 ];
 const CAMERAS = { head: "頭部", left_wrist: "左腕", right_wrist: "右腕" };
 function checked(text) {
-  for (const [pattern, words] of CHECKS) {
+  return inWords(CHECKS, text);
+}
+
+// What is wrong with a camera, as remote_cameras.py and config/cameras.py say it.
+const CAMERA_START = "uv run scripts/task_monitor.py cameras";
+const plugged = (list) => (list === "none" ? "現在沒有接任何相機" : `現在接著 ${list}`);
+const CAMERA_PROBLEMS = [
+  [/^cannot reach the camera program at /, () => `Thor 的相機程式沒有開，請在 Thor 執行 ${CAMERA_START}`],
+  [/^starting the camera program$/, () => "正在 Thor 上啟動相機程式"],
+  [/^cannot start it there: (.*)$/, (m) => `沒辦法在 Thor 上啟動相機程式：${m[1]}`],
+  [/^another console uses the cameras$/, () => "另一個操作台正在用這些相機"],
+  [/^it is another version/, () => "Thor 的相機程式是別的版本，兩台都更新後重開它"],
+  [/^no camera in cameras\.yaml$/, () => "cameras.yaml 還沒有填相機"],
+  [/^camera (\S+) is not plugged in \(cameras here: (.*)\)$/, (m) => `找不到序號 ${m[1]} 的相機，${plugged(m[2])}`],
+  [/^no \S+ in USB port (\S+) \(cameras here: (.*)\)$/, (m) => `USB 孔 ${m[1]} 沒有相機，${plugged(m[2])}`],
+  [/^it is in port (\S+), cameras\.yaml says (\S+)$/, (m) => `插在 ${m[1]}，不是 ${m[2]}`],
+  [/^port (\S+) runs at USB ([\d.]+)/, (m) => `孔 ${m[1]} 只跑 USB ${m[2]}，請換 USB 3 的孔和線`],
+];
+const cameraWords = (text) => inWords(CAMERA_PROBLEMS, text);
+const cameraBriefly = (text) => cameraWords(text).split("，")[0];
+
+function inWords(table, text) {
+  for (const [pattern, words] of table) {
     const m = pattern.exec(text);
     if (m) return words(m);
   }

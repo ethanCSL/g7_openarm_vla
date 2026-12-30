@@ -142,11 +142,7 @@ def open_cameras(names: list[str]) -> dict[str, tuple[str, object]]:
         if name == "head" and config.head_camera == "zed2":
             cams[name] = (ZED_KEY, Zed)
         else:
-            serial = {
-                "head": config.head_camera_serial,
-                "left": config.left_wrist_camera_serial,
-                "right": config.right_wrist_camera_serial,
-            }[name]
+            serial = config.camera_serial(name)
             cams[name] = (serial, lambda s=serial: RealSense(s))
     return cams
 

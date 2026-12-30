@@ -63,6 +63,9 @@ LEFT_AHEAD = 0.045  # m, from the left TCP to the part it holds, across its fing
 FACE = 0.07  # m, from the middle of the left hand to the face of the part it holds
 
 
+CAMERA_PORTS = ("4-1", "2-1", "2-3")  # USB, of the head and the wrists
+
+
 @dataclass(frozen=True)
 class Lab:
     folder: Path

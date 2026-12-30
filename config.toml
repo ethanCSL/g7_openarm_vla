@@ -81,13 +81,10 @@ hz = 20.0 # HoMMI dataset/control frequency (60 Hz data, down_sample_steps=3)
 device = "cuda:0"
 camera_fps = 30
 camera_timeout_ms = 1000
-head_camera_serial = "215322079791"
-left_wrist_camera_serial = "349622071134"
-right_wrist_camera_serial = "135622077941"
+# Which camera is where, and whether the head is a D435i or a ZED 2: cameras.yaml.
 latency_compensation = true
 inference_precision = "fp16"
 inference_backend = "tensorrt" # "tensorrt" or "torch"
-head_camera = "zed2" # "realsense" or "zed2"
 trajectory_speed = 0.1 # playback speed of predicted action chunks (1.0 = as trained, 0.5 = half speed)
 color_correction = true # lock camera WB + match dataset colors (calibration/camera_color.json, scripts/fit_camera_color.py)
 

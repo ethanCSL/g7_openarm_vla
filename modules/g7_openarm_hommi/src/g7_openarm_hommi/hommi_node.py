@@ -83,6 +83,7 @@ def _make_cameras(kind: CameraKind, gpu_turns: GpuTurns | None) -> dict[str, Cam
                 cuda_device=config.device,
                 gpu_turns=gpu_turns,
                 color_calibration=color_for("head", ZED_KEY),
+                rotate=config.camera_rotation("head"),
             )
         for name, serial in serials.items():
             cameras[name] = RealSenseCamera(
@@ -92,6 +93,7 @@ def _make_cameras(kind: CameraKind, gpu_turns: GpuTurns | None) -> dict[str, Cam
                 fps=config.camera_fps,
                 timeout_ms=config.camera_timeout_ms,
                 color_calibration=color_for(name, serial),
+                rotate=config.camera_rotation(name),
             )
     except BaseException:
         for camera in cameras.values():

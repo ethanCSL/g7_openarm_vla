@@ -6,6 +6,7 @@ the joint errors, the base's tilt and the parts are known here, which they never
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -63,6 +64,14 @@ class Day:
             yield one
 
     @contextmanager
+    def cameras(self) -> Iterator[Terminal]:
+        """They are plugged into Thor. Here both computers are one, so it is told which it is."""
+        command = ["scripts/task_monitor.py", "cameras", "--serve"]
+        with self.terminal("cameras", command, self.thor) as one:
+            one.expect("waiting for the console", 40)
+            yield one
+
+    @contextmanager
     def driver(self) -> Iterator[Terminal]:
         with self.terminal("driver", LAUNCH, ROS_DOMAIN_ID=str(MOTIVE_DOMAIN)) as one:
             one.expect("PRETENDED|activ", 20)
@@ -104,7 +113,7 @@ class Day:
     def console(self) -> Iterator[Page]:
         """The operator console with everything started from its page, and the Quest."""
         quest = [sys.executable, "-m", "g7_openarm_rehearsal.quest"]
-        with self.page() as page, self.terminal("quest", quest):
+        with self.cameras(), self.page() as page, self.terminal("quest", quest):
             for program in ("robot", "mocap", "cameras"):
                 page.must("start", program=program)
             self.wait_for_streams(page, ("state", *self.parts))
@@ -425,8 +434,28 @@ def trials(day: Day) -> None:
                     print(f"      {text} (frames in which the pressed hands shake)", flush=True)
                 else:
                     day.note(False, text)
+        wait_for("the videos from Thor", 90, lambda: not (page.console["far"] or {}).get("copying"))
     new = [p for p in recordings.glob("*.npz") if p.stat().st_mtime > begun]
     day.note(len(new) == day.trials, f"{len(new)} files in {recordings}")
+    for path in new:
+        _films(day, path)
+
+
+def _films(day: Day, trial: Path) -> None:
+    """Whether every camera's video is here, and covers the time of the arms' signals."""
+    from g7_openarm_contact.recording import load as load_recording
+    from g7_openarm_monitor.task.cameras import NAMES
+
+    state = load_recording(trial, every_body=True).state.t
+    for name in NAMES:
+        film = trial.parent / "video" / trial.stem / f"{name}.mp4"
+        if not day.note(film.exists(), f"{name}: a video"):
+            continue
+        with film.with_suffix(".csv").open() as f:
+            t = [float(row["arrived_s"]) for row in csv.DictReader(f)]
+        off = t[0] - state[0], t[-1] - state[-1]
+        good = max(map(abs, off)) < 1.0
+        day.note(good, f"{name}: begins {off[0]:+.2f} s and ends {off[1]:+.2f} s off the arms")
 
 
 def data(day: Day) -> None:

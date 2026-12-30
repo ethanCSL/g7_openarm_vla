@@ -30,6 +30,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from g7_openarm_config.cameras import (
+    CAMERAS_FILENAME,
+    PLACES,
+    CameraError,
+    Layout,
+    choose,
+    is_here,
+    plugged,
+    read,
+    remark,
+)
+
 GOOD, UNSURE, BAD = "ok", "?", "NO"
 QUEST_PORT, PAGE_PORT = 5006, 8765
 FREE_GB = 30.0  # three cameras and the streams take about 25 MB a minute
@@ -63,7 +75,7 @@ def ran(*command: str, seconds: float = 10.0) -> tuple[int, str]:
         return 127, f"{command[0]}: not found"
     except subprocess.TimeoutExpired:
         return 124, f"{command[0]}: no answer within {seconds:.0f} s"
-    return done.returncode, (done.stdout + done.stderr).strip()
+    return done.returncode, (done.stdout + done.stderr).rstrip()  # git's lines begin with a space
 
 
 # --------------------------------------------------------------- both computers
@@ -285,49 +297,67 @@ def bodies(mocap: dict[str, Any], need: list[str], add: bool) -> Iterator[Found]
             yield Found(GOOD, f"{path}: added {', '.join(missing)}; restart the driver")
 
 
-def cameras(hommi: dict[str, Any]) -> Iterator[Found]:
-    want = {
-        "left wrist": hommi["left_wrist_camera_serial"],
-        "right wrist": hommi["right_wrist_camera_serial"],
-    }
-    if hommi["head_camera"] == "realsense":
-        want["head"] = hommi["head_camera_serial"]
+def cameras(layout: Layout, robot: dict[str, Any], elsewhere: str = "Thor") -> Iterator[Found]:
+    """Those of cameras.yaml, where they are plugged into this computer; else whether the
+    program on the other one answers."""
+    if not is_here(layout.address):
+        yield from _remote_cameras(layout, robot, elsewhere)
+        return
     try:
-        import pyrealsense2 as rs
-
-        seen = {
-            d.get_info(rs.camera_info.serial_number): d.get_info(rs.camera_info.usb_type_descriptor)
-            for d in rs.context().query_devices()
-        }
-    except Exception as e:
+        import pyrealsense2  # noqa: F401
+    except ImportError as e:
         yield Found(BAD, f"the RealSense library does not work: {e}", "uv sync --all-packages")
         return
-    for name, serial in want.items():
-        if serial not in seen:
-            others = ", ".join(s for s in seen if s not in want.values()) or "no other"
-            yield Found(
-                BAD,
-                f"{name} camera {serial} is not there ({others} is connected)",
-                "cable, or its serial number in [hommi] of config.toml",
-            )
-        elif not seen[serial].startswith("3"):
-            yield Found(BAD, f"{name} camera runs on USB {seen[serial]}", "a USB 3 port and cable")
+    here = plugged()
+    for name in PLACES:
+        place = layout.places.get(name)
+        if place is None:
+            fix = "if there is one, write its USB port into cameras.yaml"
+            yield Found(UNSURE, f"no {name} camera in cameras.yaml", fix)
+            continue
+        try:
+            camera = choose(place, here)
+        except CameraError as e:
+            yield Found(BAD, f"{name}: {e}", "its cable, or its port in cameras.yaml")
+            continue
+        told = remark(place, camera)
+        level = BAD if camera.slow else UNSURE if told else GOOD
+        yield Found(level, f"{name} camera {camera}, USB {camera.usb}" + (told and f": {told}"))
+    yield from videos()
+
+
+def _remote_cameras(layout: Layout, robot: dict[str, Any], elsewhere: str) -> Iterator[Found]:
+    from g7_openarm_monitor.task import remote_cameras
+
+    line = remote_cameras.Line(layout.address, remote_cameras.PORT)
+    try:
+        waiting = json.loads(line.get("/waiting"))
+        lines = json.loads(line.get("/plugged"))
+    except (OSError, remote_cameras.Refused):
+        what = f"the camera program on {elsewhere} ({layout.address}) does not run"
+        if robot["ssh"]:
+            yield Found(GOOD, f"{what}: the page starts it")
         else:
-            yield Found(GOOD, f"{name} camera {serial}, USB {seen[serial]}")
-    if hommi["head_camera"] == "zed2":
-        named = [p.read_text().strip() for p in Path("/sys/class/video4linux").glob("*/name")]
-        if any("ZED" in name.upper() for name in named):
-            yield Found(GOOD, "ZED 2 as head camera")
-        else:
-            yield Found(BAD, "the ZED 2 is not there", 'its cable, or head_camera = "realsense"')
+            fix = f"on {elsewhere}: uv run scripts/task_monitor.py cameras"
+            yield Found(UNSURE, what, fix)
+        return
+    yield Found(
+        GOOD, f"the camera program on {elsewhere} runs; it sees\n      " + "\n      ".join(lines)
+    )
+    if waiting:
+        fix = "the console copies them; or: uv run scripts/task_monitor.py cameras --fetch"
+        yield Found(UNSURE, f"the videos of {len(waiting)} trials are still there", fix)
 
 
 def videos() -> Iterator[Found]:
-    code, text = ran("ffmpeg", "-hide_banner", "-encoders")
-    if code or "libx264" not in text:
-        yield Found(BAD, "no ffmpeg with libx264: no videos", "sudo apt install ffmpeg")
+    from g7_openarm_monitor.task.video import packer
+
+    if (what := packer()) == "mp4v":
+        yield Found(
+            UNSURE, "nothing here packs H.264: videos become MPEG-4", "sudo apt install ffmpeg"
+        )
     else:
-        yield Found(GOOD, "ffmpeg with libx264")
+        yield Found(GOOD, f"videos are packed as H.264 by {what.split()[0]}")
 
 
 def ports() -> Iterator[Found]:
@@ -586,6 +616,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("run this in the repository's folder, where config.toml is")
     config = tomllib.loads((root / "config.toml").read_text())
     console = tomllib.loads((root / "console.toml").read_text())
+    layout = read(root / CAMERAS_FILENAME)
     opti = config["optitrack"]
     need = [opti[f"{role}_body"] for role in ("base", "left", "right")] + args.parts
     logs = root / "logs"
@@ -610,13 +641,13 @@ def main(argv: list[str] | None = None) -> int:
             checks |= {
                 "motors": can(hardware["left_arm_can"], hardware["right_arm_can"]),
                 "driving the base": driving(hardware["base_can"], drives),
+                "cameras": cameras(layout, console["robot"], "the console's computer"),
                 "sudo": may_sudo(),
             }
         else:
             checks |= {
                 "OptiTrack driver": driver(console["mocap"], need),
-                "cameras": cameras(config["hommi"]),
-                "videos": videos(),
+                "cameras": cameras(layout, console["robot"]),
                 "ports": ports(),
                 "screen": screen(),
                 "Thor from the page": thor_login(console["robot"]),

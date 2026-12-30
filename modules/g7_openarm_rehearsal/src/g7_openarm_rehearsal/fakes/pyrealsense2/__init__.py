@@ -7,13 +7,15 @@ import time
 
 import numpy as np
 
-from g7_openarm_monitor.task.cameras import NAMES, Fake, hommi_section
-from g7_openarm_rehearsal.lab import Faults, load
+from g7_openarm_monitor.task.cameras import NAMES, Fake
+from g7_openarm_rehearsal.lab import CAMERA_PORTS, Faults, load
 
 stream = enum.Enum("stream", "color depth")
 format = enum.Enum("format", "bgr8 z16")
 timestamp_domain = enum.Enum("timestamp_domain", "hardware_clock system_time global_time")
-camera_info = enum.Enum("camera_info", "name serial_number usb_type_descriptor")
+camera_info = enum.Enum(
+    "camera_info", "name serial_number asic_serial_number physical_port usb_type_descriptor"
+)
 
 
 def _plugged() -> list[str]:
@@ -52,8 +54,8 @@ class pipeline:
     def start(self, wanted: config) -> None:
         if wanted.serial not in _plugged():
             raise RuntimeError("No device connected")
-        serials = {hommi_section().get(f"{name}_camera_serial"): name for name in NAMES}
-        self._camera = Fake(serials.get(wanted.serial, NAMES[0]), wanted.size, wanted.fps)
+        name = NAMES[load().cameras.index(wanted.serial)]
+        self._camera = Fake(name, wanted.size, wanted.fps)
         self._serial, self._faults = wanted.serial, Faults()
 
     def wait_for_frames(self, timeout_ms: int = 5000) -> _Frame:
@@ -69,9 +71,12 @@ class pipeline:
 
 class _Device:
     def __init__(self, serial: str) -> None:
+        port = CAMERA_PORTS[load().cameras.index(serial)]
         self._info = {
             camera_info.name: "Intel RealSense D435I (pretended)",
             camera_info.serial_number: serial,
+            camera_info.asic_serial_number: f"9{serial}",
+            camera_info.physical_port: f"/sys/devices/x/usb{port[0]}/{port}/{port}:1.0/video0",
             camera_info.usb_type_descriptor: "3.2",
         }
 

@@ -146,14 +146,18 @@ computer, as before.
    NIC on that computer: `sudo ufw allow in on "$NIC"`.
 4. **Network cards.** Write each computer's wired NIC into
    [`network.yaml`](network.yaml), the same file on both computers.
-5. **Matching config.** The effective robot DDS domain and the `config.toml`
+5. **Cameras.** Write into [`cameras.yaml`](cameras.yaml) which computer they are plugged
+   into and which USB port each one has. On Thor they are read, packed and stored there by
+   `uv run scripts/task_monitor.py cameras`; see
+   [the console's README](modules/g7_openarm_monitor/README.md#相機接在-thor-上).
+6. **Matching config.** The effective robot DDS domain and the `config.toml`
    values for `general.control_mode` and `general.head_enabled` must match on both computers; the
    controllers refuse to start when the hardware drives other joint groups.
    `G7_CONTROL_MODE` stands in for `general.control_mode` for one run, e.g.
    `G7_CONTROL_MODE=base-only` on both computers to drive the base alone;
    `real_robot.py --base-only` is the same on Thor.
    Pick a `domain_id` that no other robot or ROS 2 machine on the network uses.
-6. **Unicast DDS.** Put both computers' wired addresses in `[dds] peers` of
+7. **Unicast DDS.** Put both computers' wired addresses in `[dds] peers` of
    `config.toml` on both computers, e.g.
    `peers = ["192.168.0.101", "192.168.0.102"]` for the controller and Thor (see
    [Robot DDS configuration](#robot-dds-configuration)). Keep the addresses
@@ -346,12 +350,14 @@ The engines only run on the GPU and TensorRT version that built them, so build t
 every machine and again after converting a new checkpoint. `inference_backend = "torch"`
 in `[hommi]` runs the PyTorch policy instead and needs no engines.
 
-The real launcher needs the D435i serials in `[hommi]` of `config.toml`.
+The real launcher needs the USB port or the serial of every camera in
+[`cameras.yaml`](cameras.yaml). `uv run scripts/task_monitor.py cameras --list` shows what is
+plugged in.
 
 ### ZED 2 head camera
 
-With `head_camera = "zed2"` the head is a ZED 2 (stereo + Fast-FoundationStereo) and only
-the two wrist D435i serials are needed. The camera is found by its USB id, so exactly one
+With `kind: zed2` for the head in `cameras.yaml` it is a ZED 2 (stereo +
+Fast-FoundationStereo) and only the two wrists need a D435i. The camera is found by its USB id, so exactly one
 ZED 2 must be attached. Its factory calibration is
 `modules/g7_openarm_hommi/src/g7_openarm_hommi/calibration/zed2.conf`; for another camera,
 replace it with that camera's file from [calib.stereolabs.com](https://calib.stereolabs.com/).

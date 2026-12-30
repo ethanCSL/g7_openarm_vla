@@ -11,7 +11,7 @@ function demo(trials) {
     robot: { state: "off", startable: false },
     arms: { ...on({ script: "real_vr.py" }), status: { mode: "TRACKING", source: "vr", ready: "ready" } },
     mocap: on(),
-    cameras: on({ head: "realsense" }),
+    cameras: on(),
     recorder: on(),
     link: { state: "off" },
   };
@@ -326,17 +326,18 @@ function demo(trials) {
   };
 
   const state = () => {
-    const camera = { kind: "realsense", state: "ok", error: "", fps: 30, size: [640, 480], recording: session.phase === "recording" ? 1 : null };
+    const camera = (port, serial) => ({ kind: "realsense", state: "ok", error: "", fps: 30, size: [640, 480], recording: session.phase === "recording" ? 1 : null, port, serial, note: "" });
     session.seconds = now - since;
     session.left = session.phase === "reset" ? (session.paused ? left : Math.max(session.settings.reset_s - (now - since), 0)) : null;
     return structuredClone({
-      programs, session, calibration: cal, drive: base, trials: list, head: programs.cameras.options?.head ?? "realsense", ignored: without[task],
+      programs, session, calibration: cal, drive: base, trials: list, far: null, ignored: without[task],
       task, tasks: Object.keys(without).filter(Boolean),
-      cameras: programs.cameras.state === "running" ? { head: camera, left_wrist: camera, right_wrist: camera } : null,
+      cameras: programs.cameras.state === "running" ? { head: camera("4-1", "D435i-1"), left_wrist: camera("2-1", "D435i-2"), right_wrist: camera("2-3", "D435i-3") } : null,
       terminal: {
         robot: ROBOT,
         robot_base: `${ROBOT} --base-only`,
         arms: "uv run scripts/real_vr.py --remote-hardware",
+        cameras: CAMERA_START,
       },
     });
   };

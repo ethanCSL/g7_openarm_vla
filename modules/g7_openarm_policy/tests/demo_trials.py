@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from g7_openarm_contact.recording import RawRecording, RobotStream
-from g7_openarm_monitor.task.cameras import _encoder
+from g7_openarm_monitor.task.video import encoder
 from g7_openarm_optitrack import se3
 from g7_openarm_optitrack.kinematics import TcpKinematics
 
@@ -41,7 +41,7 @@ def decoded(image: np.ndarray) -> int:
 
 def film(folder: Path, arrived: np.ndarray, fps: int = 30) -> None:
     folder.parent.mkdir(parents=True, exist_ok=True)
-    feed = _encoder(folder.with_suffix(".mp4"), SIZE, fps)
+    feed = encoder(folder.with_suffix(".mp4"), SIZE, fps)
     for i in range(len(arrived)):
         feed(coded(i))
     feed(None)

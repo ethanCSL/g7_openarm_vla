@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import numpy.typing as npt
@@ -52,6 +52,46 @@ class CameraFrame:
     depth: DepthFrame | None = None
     depth_intrinsics: PinholeIntrinsics | None = None
     depth_to_color: npt.NDArray[np.float64] | None = None
+
+
+def turn(degrees: int) -> npt.NDArray[np.float64]:
+    """Camera frame -> camera frame of the picture turned clockwise by ``degrees``."""
+    quarters = degrees // 90 % 4
+    cos, sin = (1, 0, -1, 0)[quarters], (0, 1, 0, -1)[quarters]
+    out = np.eye(4)
+    out[:2, :2] = [[cos, -sin], [sin, cos]]
+    return out
+
+
+def turned(frame: CameraFrame, degrees: int) -> CameraFrame:
+    """The frame as a camera would take it that is not mounted turned (cameras.yaml, rotate).
+
+    Pictures, intrinsics and ``depth_to_color`` turn together, so points keep their place.
+    """
+    if not degrees:
+        return frame
+    quarters = degrees // 90 % 4
+
+    def pinhole(i: PinholeIntrinsics) -> PinholeIntrinsics:
+        for _ in range(quarters):
+            i = PinholeIntrinsics(i.height, i.width, i.fy, i.fx, i.height - 1 - i.cy, i.cx)
+        return i
+
+    def picture(image: npt.NDArray) -> npt.NDArray:
+        return np.ascontiguousarray(np.rot90(image, -quarters))
+
+    out = replace(
+        frame, color=picture(frame.color), color_intrinsics=pinhole(frame.color_intrinsics)
+    )
+    if frame.depth is None or frame.depth_intrinsics is None or frame.depth_to_color is None:
+        return out
+    q = turn(degrees)
+    return replace(
+        out,
+        depth=picture(frame.depth),
+        depth_intrinsics=pinhole(frame.depth_intrinsics),
+        depth_to_color=q @ frame.depth_to_color @ q.T,
+    )
 
 
 class CameraInput(ABC):
@@ -113,6 +153,7 @@ class RealSenseCamera(CameraInput):
         timeout_ms: int = 1000,
         warmup_frames: int = 5,
         color_calibration: ColorCalibration | None = None,
+        rotate: int = 0,
     ) -> None:
         if not serial:
             raise ValueError(
@@ -127,6 +168,7 @@ class RealSenseCamera(CameraInput):
         self.serial = serial
         self._timeout_ms = int(timeout_ms)
         self._with_depth = with_depth
+        self._rotate = rotate
 
         stream_config = rs.config()
         stream_config.enable_device(serial)
@@ -212,6 +254,7 @@ class RealSenseCamera(CameraInput):
                     depth_intrinsics=self._depth_intrinsics,
                     depth_to_color=self._depth_to_color,
                 )
+                frame = turned(frame, self._rotate)
                 with self._ready:
                     self._frame = frame
                     self._ready.notify_all()

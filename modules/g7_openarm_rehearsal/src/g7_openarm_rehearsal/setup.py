@@ -23,12 +23,13 @@ from pathlib import Path
 import numpy as np
 
 from .driver import MOTIVE, PARAMETER_FILE, PARAMETERS, marker_frames
-from .lab import LAB_ENV, LAB_FILE, LOWEST_DOMAIN, TASKS, load, set_faults
+from .lab import CAMERA_PORTS, LAB_ENV, LAB_FILE, LOWEST_DOMAIN, TASKS, load, set_faults
 
 REPOSITORY = Path(__file__).resolve().parents[4]
 FAKES = Path(__file__).resolve().parent / "fakes"
 # What a rehearsal may write or change is copied; the rest is the repository's.
-COPIED = ("config.toml", "console.toml", "contact_data.toml", "network.yaml")
+COPIED = ("config.toml", "console.toml", "contact_data.toml", "network.yaml", "cameras.yaml")
+CAMERAS = ("111111111111", "222222222222", "013333333333")  # serial numbers: head and wrists
 LEFT_OUT = ("logs", ".git", "uv.lock", ".venv", "pyproject.toml")
 ROBOT_DOMAIN, MOTIVE_DOMAIN = 87, 88  # residual_rl.py rehearse has 77
 TYPED = ("G7_DDS_INTERFACE", "G7_DDS_PEERS", "G7_CONTROL_MODE")  # the files decide, as in the lab
@@ -57,7 +58,17 @@ def replace(text: str, section: str, key: str, value: str) -> str:
     return changed
 
 
-def _computer(folder: Path, config: str, console: str, card: str) -> None:
+def _cameras_yaml(address: str) -> str:
+    """Two that are found by their port, and one by its serial number."""
+    return f"""address: {address}
+cameras:
+  head: {{kind: realsense, port: {CAMERA_PORTS[0]}}}
+  left_wrist: {{kind: realsense, port: {CAMERA_PORTS[1]}}}
+  right_wrist: {{kind: realsense, serial: {CAMERAS[2]}}}
+"""
+
+
+def _computer(folder: Path, config: str, console: str, card: str, address: str) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     for entry in REPOSITORY.iterdir():
         target = folder / entry.name
@@ -71,6 +82,7 @@ def _computer(folder: Path, config: str, console: str, card: str) -> None:
     (folder / "config.toml").write_text(config)
     (folder / "console.toml").write_text(console)
     (folder / "network.yaml").write_text(f"interfaces:\n  both: {card}\n")
+    (folder / "cameras.yaml").write_text(_cameras_yaml(address))
     venv = folder / ".venv"
     if not venv.exists():
         venv.symlink_to(Path(sys.prefix))
@@ -120,8 +132,6 @@ def make(folder: Path, task: str = "bolt", held_by: str = "left", seed: int = 1)
     folder.mkdir(parents=True, exist_ok=True)
     card, address = network_card()
     config = (REPOSITORY / "config.toml").read_text()
-    hommi = tomllib.loads(config)["hommi"]
-    serials = [hommi[f"{n}_camera_serial"] for n in ("head", "left_wrist", "right_wrist")]
     config = config.replace("# domain_id = 0\n", f"domain_id = {ROBOT_DOMAIN}\n", 1)
     config = replace(config, "dds", "peers", f'["{address}"]')
     config = replace(config, "optitrack", "domain_id", str(MOTIVE_DOMAIN))
@@ -135,7 +145,6 @@ def make(folder: Path, task: str = "bolt", held_by: str = "left", seed: int = 1)
         ("lowlevel", "lowstate_timeout"),
     ):
         config = replace(config, section, key, str(PATIENCE_S))
-    config = replace(config, "hommi", "head_camera", '"realsense"')
     if tomllib.loads(config)["dds"]["domain_id"] < LOWEST_DOMAIN:
         raise SystemExit("config.toml does not take the rehearsal's DDS domain")
 
@@ -148,11 +157,11 @@ def make(folder: Path, task: str = "bolt", held_by: str = "left", seed: int = 1)
     # Three films at full rate take a computer of their own.
     console = replace(console, "cameras", "fps", "10")
 
-    (folder / LAB_FILE).write_text(_lab_toml(task, held_by, seed, serials))
+    (folder / LAB_FILE).write_text(_lab_toml(task, held_by, seed, list(CAMERAS)))
     (folder / "zeros.json").unlink(missing_ok=True)
     set_faults(folder, {})
     for computer in ("controller", "thor"):
-        _computer(folder / computer, config, console, card)
+        _computer(folder / computer, config, console, card, address)
     if task != "bolt":  # what the person measures on the parts
         ahead = -1e3 * float(marker_frames(load(folder))[TASKS[task]["moving"]][2, 3])
         settings = (REPOSITORY / f"contact_{task}.toml").read_text()

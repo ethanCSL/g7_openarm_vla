@@ -28,6 +28,44 @@ def test_rectification_maps_rectified_points_back_to_raw_camera():
     np.testing.assert_allclose(via_rect, via_raw, atol=1e-6)
 
 
+def test_rectification_of_a_camera_that_hangs_upside_down():
+    r1 = Rotation.from_euler("xyz", [0.01, -0.02, 0.005]).as_matrix()
+    ext = head_camera_extrinsic(r1, 180).astype(np.float64)
+    over = np.diag([-1.0, -1.0, 1.0])
+    p_raw = np.array([0.1, -0.05, 1.0])  # in the camera as it hangs
+    via_turned = ext @ np.append(over @ r1 @ p_raw, 1.0)
+    via_raw = COLOR_LINK_TO_OPTICAL.astype(np.float64) @ np.append(over @ p_raw, 1.0)
+    np.testing.assert_allclose(via_turned, via_raw, atol=1e-6)
+
+
+@pytest.mark.parametrize("degrees", [0, 90, 180, 270])
+def test_a_turned_frame_shows_the_same_points(degrees):
+    from g7_openarm_hommi.camera import CameraFrame, PinholeIntrinsics, turn, turned
+
+    color, depth = (
+        PinholeIntrinsics(64, 36, 50, 51, 30, 19),
+        PinholeIntrinsics(40, 24, 30, 31, 18, 13),
+    )
+    offset = np.eye(4)
+    offset[:3, :3] = Rotation.from_euler("xyz", [0.01, 0.02, -0.01]).as_matrix()
+    offset[:3, 3] = [0.015, 0.001, 0.002]
+
+    def pixel(i, p):
+        return round(i.fy * p[1] / p[2] + i.cy), round(i.fx * p[0] / p[2] + i.cx)
+
+    point = np.array([0.11, -0.13, 1.3, 1.0])  # in the depth sensor
+    images = np.zeros((36, 64, 3), np.uint8), np.zeros((24, 40), np.float32)
+    images[0][pixel(color, offset @ point)] = 255
+    images[1][pixel(depth, point)] = 1.3
+    frame = turned(CameraFrame(0.0, images[0], color, images[1], depth, offset), degrees)
+    seen = turn(degrees) @ point
+    assert frame.depth[pixel(frame.depth_intrinsics, seen)] == np.float32(1.3)
+    assert frame.color[pixel(frame.color_intrinsics, frame.depth_to_color @ seen)].all()
+    assert frame.color.shape[:2] == (frame.color_intrinsics.height, frame.color_intrinsics.width)
+    if degrees == 180:  # a point above the middle is above it, also seen by a camera upside down
+        np.testing.assert_allclose(seen, [-0.11, 0.13, 1.3, 1.0])
+
+
 def test_state_history_returns_nearest_messages():
     history = StateHistory(horizon_s=1.0)
     assert history.latest() is None

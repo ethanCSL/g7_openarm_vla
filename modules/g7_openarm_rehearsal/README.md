@@ -42,15 +42,16 @@ uv run scripts/rehearsal.py run trials data --trials 3 # 只跑其中幾段
 
 ## 自己動手玩一次
 
-`setup` 之後開三個終端機：
+`setup` 之後開四個終端機：
 
 ```bash
 cd logs/rehearsal/thor       && source ../env.sh && uv run scripts/real_robot.py
+cd logs/rehearsal/thor       && source ../env.sh && uv run scripts/task_monitor.py cameras --serve
 cd logs/rehearsal/controller && source ../env.sh && uv run scripts/task_monitor.py console
 uv run scripts/rehearsal.py quest
 ```
 
-第二個終端機會印出 console 的網址，之後和實驗室完全一樣。零件的手轉校正用
+第三個終端機會印出 console 的網址，之後和實驗室完全一樣。零件的手轉校正用
 `uv run scripts/rehearsal.py hand threaded`（或 `touch`、`inserted`）讓假 OptiTrack 播放動作。
 
 弄壞東西：

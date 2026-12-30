@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from g7_openarm_config.cameras import Layout, Place, Plugged
 from g7_openarm_monitor import arrival
 from g7_openarm_monitor.arrival import BAD, GOOD, UNSURE, Found
 from g7_openarm_monitor.task import demo
@@ -207,6 +208,58 @@ def test_what_only_the_base_needs(tmp_path, monkeypatch):
     assert look("can_other", False) == [UNSURE, UNSURE]  # the arms do without it
     (hub / "idProduct").write_text("d38b\n")
     assert look("can_base", False) == [GOOD, GOOD]
+
+
+def test_files_that_were_changed_have_their_whole_names(monkeypatch, tmp_path):
+    said = {"log": "abc 2026-12-30 x", "status": " M modules/a.py\n M config.toml\nA  b.py"}
+
+    def run(command, **_):
+        return SimpleNamespace(returncode=0, stdout=said[command[3]] + "\n", stderr="")
+
+    monkeypatch.setattr(arrival.subprocess, "run", run)
+    found = [f.what for f in arrival.repository(tmp_path)]
+    assert "changed and not committed: modules/a.py, b.py" in found
+
+
+HEAD = Plugged("realsense", "D435I", "4-1", "111", "3.2")
+PLACES = {
+    "head": Place("head", "realsense", "4-1", ""),
+    "left_wrist": Place("left_wrist", "realsense", "2-1", ""),
+}
+
+
+def test_cameras_on_this_computer(monkeypatch):
+    monkeypatch.setattr(arrival, "videos", lambda: iter([Found(GOOD, "videos")]))
+    monkeypatch.setattr(arrival, "plugged", lambda: [HEAD])
+    found = list(arrival.cameras(Layout("", PLACES), {"ssh": ""}))
+    assert levels(found) == [GOOD, BAD, UNSURE, GOOD]
+    assert "4-1 D435I 111" in found[0].what and "USB port 2-1" in found[1].what
+    slow = replace(HEAD, port="2-1", usb="2.1")
+    monkeypatch.setattr(arrival, "plugged", lambda: [HEAD, slow])
+    assert levels(arrival.cameras(Layout("", PLACES), {"ssh": ""})) == [GOOD, BAD, UNSURE, GOOD]
+
+
+def test_cameras_on_the_other_computer(tmp_path, monkeypatch):
+    from g7_openarm_monitor.task import remote_cameras
+
+    # Nothing listens on this one.
+    away = Layout("192.0.2.1", PLACES)
+    monkeypatch.setattr(remote_cameras, "ANSWER_S", 0.2)
+    (told,) = arrival.cameras(away, {"ssh": ""})
+    assert told.level == UNSURE and "on Thor: uv run" in told.fix
+    (told,) = arrival.cameras(away, {"ssh": "user@thor"})
+    assert told.level == GOOD and "the page starts it" in told.what
+
+    (tmp_path / "one").mkdir()
+    (tmp_path / "one" / remote_cameras.DONE).write_text("{}")
+    service = remote_cameras.Service(None, tmp_path, "127.0.0.1", 0)
+    monkeypatch.setattr(remote_cameras, "PORT", service.port)
+    monkeypatch.setattr(arrival, "is_here", lambda address: False)
+    try:
+        found = list(arrival.cameras(Layout("127.0.0.1", PLACES), {"ssh": ""}))
+    finally:
+        service.close()
+    assert levels(found) == [GOOD, UNSURE] and "1 trials" in found[1].what
 
 
 def test_streams_that_are_missing_slow_or_not_tracked():

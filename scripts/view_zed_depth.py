@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 
+from g7_openarm_hommi.config import config
 from g7_openarm_hommi.zed_camera import ZedStereoCamera
 
 WINDOW = "ZED 2 depth (q / Esc to quit)"
@@ -34,7 +35,7 @@ def main() -> None:
     parser.add_argument("--far", type=float, default=5.0, help="depth at the blue end [m]")
     args = parser.parse_args()
 
-    camera = ZedStereoCamera()
+    camera = ZedStereoCamera(rotate=config.camera_rotation("head"))
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(WINDOW, 1800, 540)
     last_timestamp = None
