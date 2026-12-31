@@ -75,10 +75,11 @@ def test_names_that_would_stop_the_driver_are_refused(name):
 
 @pytest.mark.parametrize("version", [(2, 10), (3, 0), (3, 1), (4, 0), (4, 1), (4, 2), (4, 5)])
 def test_motives_list_is_read_as_its_own_client_reads_it(version):
-    client = pytest.importorskip("g7_openarm_natnet.sdk.NatNetClient").NatNetClient()
     names = ["base_link", "openarm_left", "螺栓", "big box"]
     model = fake_motive.model_of(names, version)
     assert motive.rigid_bodies(model, version) == names
+    # OptiTrack's own client is not in the repository.
+    client = pytest.importorskip("g7_openarm_natnet.sdk.NatNetClient").NatNetClient()
     unpack = client._NatNetClient__unpack_data_descriptions
     _, theirs = unpack(model, len(model), *version)
     assert [body.sz_name.decode() for body in theirs.rigid_body_list] == names

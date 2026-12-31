@@ -236,6 +236,11 @@ modules/g7_openarm_hommi/model/ffs/
 # Runtime logs
 logs/
 
+# OptiTrack's NatNet SDK is under OptiTrack's own licence: everybody downloads it from them,
+# see modules/g7_openarm_natnet/README.md
+modules/g7_openarm_natnet/src/g7_openarm_natnet/sdk/*
+!modules/g7_openarm_natnet/src/g7_openarm_natnet/sdk/__init__.py
+
 # Datasets of scripts/policy.py
 datasets/
 

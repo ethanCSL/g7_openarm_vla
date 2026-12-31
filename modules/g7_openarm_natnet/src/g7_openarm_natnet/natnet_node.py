@@ -14,15 +14,26 @@ import contextlib
 import socket
 import threading
 import time
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from g7_openarm_config.config import Topics
 from g7_openarm_idl import Mocap, MocapPose, MocapPose_default
 from g7_openarm_utils import ChannelFactoryInitialize, build_pub
 
 from .config import config
-from .sdk import DataDescriptions
-from .sdk.NatNetClient import NatNetClient
+
+try:
+    from .sdk.NatNetClient import NatNetClient
+except ModuleNotFoundError as e:
+    raise SystemExit(
+        f"OptiTrack's NatNet SDK is not on this computer ({e}).\n"
+        f"Put its Python files into {Path(__file__).parent / 'sdk'}\n"
+        "as modules/g7_openarm_natnet/README.md says."
+    ) from e
+
+if TYPE_CHECKING:
+    from .sdk import DataDescriptions
 
 RETRY_INTERVAL = 1.0  # s
 

@@ -97,7 +97,7 @@ extend-exclude = [
     "third_party",
     "artifacts",
     "logs",
-    "modules/g7_openarm_natnet/src/g7_openarm_natnet/sdk", # vendored NatNet SDK
+    "modules/g7_openarm_natnet/src/g7_openarm_natnet/sdk", # OptiTrack's NatNet SDK, not in this repository
 ]
 
 [tool.ruff.lint]
